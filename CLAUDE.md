@@ -39,6 +39,14 @@ jobsuche-client and a local Ollama model.
 - It overwrites `tests/fixtures/ollama/*.json`, so re-record only on purpose, for example after an Ollama upgrade. Then review the diff and adapt the client, never the fixtures.
 - I run it myself. Claude does not run it.
 
+## Job tools
+- Two tools: `search_jobs(what, where, radius_km)` and `get_job_details(ref)` in `tools.py`.
+- Privacy: the length limits (`what` ≤ 80, `where` ≤ 60 characters) keep CV text out of BA queries. Do not loosen them without asking.
+- Per run: 2 searches, 4 details, 10 results per search, descriptions cut to 1,500 characters. Failed BA calls count toward the limits; invalid arguments do not.
+- Unknown arguments are ignored with a "Note: ..." line; every other expected problem becomes an "Error: ..." tool result. Unexpected exceptions propagate.
+- Facts for the report and the language check come from `JobTools.details`, never from the model's output.
+- `tests/fixtures/ba/` are byte-identical copies of jobsuche-client's recorded fixtures. Refresh them only by copying, never edit them.
+
 ## Privacy
 - Never read, print, log or commit a real CV or anything under `data/`.
 - Tests and demos use fictional data only.
