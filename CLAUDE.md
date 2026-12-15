@@ -28,10 +28,10 @@ jobsuche-client and a local Ollama model.
 
 ## Ollama
 - Ollama 0.40.x runs on Windows, CPU only. From WSL it is at `http://127.0.0.1:11434`.
-- One call takes 30 to 60 s. A prompt of about 5,400 tokens took about 105 s.
+- Short prompts take 10 to 20 s including model load; a 5,442-token prompt took about 105 s.
 - Models: `llama3.2:3b`, `granite4.1:3b`, `qwen3.5:4b`. Send `think: false` for qwen3.5 (`OLLAMA_THINK=false`).
 - Keep one model in RAM at a time. Unload with `POST /api/generate` `{"model": ..., "prompt": "", "keep_alive": 0}`.
-- `OllamaChat` always sends `stream`, `truncate` and `shift` as false. A prompt longer than `num_ctx` then returns HTTP 400 "the prompt is longer than the context length ...", which becomes `ContextOverflowError`. With truncate false, a prompt can use the whole window: 5,442 tokens of 8,192 were evaluated.
+- `OllamaChat` always sends `stream`, `truncate` and `shift` as false. A prompt longer than `num_ctx` then returns HTTP 400 "the prompt is longer than the context length ...", which becomes `ContextOverflowError`. With truncate false, a prompt above num_ctx/2 is accepted: 5,442 tokens of 8,192 were evaluated; the exact limit was not measured.
 - Configuration: `OLLAMA_BASE_URL`, `OLLAMA_MODEL`, `OLLAMA_NUM_CTX`, `OLLAMA_THINK`. See `.env.example`, and load it with `uv run --env-file .env ...`.
 
 ## Recording Ollama fixtures
