@@ -33,6 +33,7 @@ jobsuche-client and a local Ollama model.
 - Models: `llama3.2:3b`, `granite4.1:3b`, `qwen3.5:4b`. Send `think: false` for qwen3.5 (`OLLAMA_THINK=false`).
 - Keep one model in RAM at a time. Unload with `POST /api/generate` `{"model": ..., "prompt": "", "keep_alive": 0}`.
 - `OllamaChat` always sends `stream`, `truncate` and `shift` as false. A prompt longer than `num_ctx` then returns HTTP 400 "the prompt is longer than the context length ...", which becomes `ContextOverflowError`. With truncate false, a prompt above num_ctx/2 is accepted: 5,442 tokens of 8,192 were evaluated; the exact limit was not measured.
+- A reply that hits `num_predict` (`done_reason` "length") raises `ReplyCutOffError`. It belongs to the `ChatModel` contract in `chat.py`, not to `OllamaError`, and carries the call's duration and token counts, never the reply text.
 - Every model decodes the same way: `temperature` 0 and `presence_penalty` 0 (qwen3.5's modelfile sets 1.5), so model comparisons stay fair.
 - Templates: llama3.2 shows the tool list only inside the last user message; granite4.1 puts it into the system block after our system message; qwen3.5 renders in built-in Go code (`RENDERER qwen3.5`), not visible via `/api/show`.
 - Configuration: `OLLAMA_BASE_URL`, `OLLAMA_MODEL`, `OLLAMA_NUM_CTX`, `OLLAMA_THINK`. See `.env.example`, and load it with `uv run --env-file .env ...`.
@@ -44,6 +45,7 @@ jobsuche-client and a local Ollama model.
 
 ## Job tools
 - Two tools: `search_jobs(what, where, radius_km)` and `get_job_details(ref)` in `tools.py`.
+- Each tool description states its per-run limit from the `JobTools` settings ("At most 2 calls per run."). Never put the calls left into a description: the specs must stay the same in every call, or the cached prompt prefix breaks for models that put tools into the system block.
 - Privacy: the length limits (`what` ≤ 80, `where` ≤ 60 characters) keep CV text out of BA queries. Do not loosen them without asking.
 - Per run: 2 searches, 4 details, 10 results per search, descriptions cut to 1,500 characters. Failed BA calls count toward the limits; invalid arguments and repeats do not.
 - Unknown arguments are ignored with a "Note: ..." line; every other expected problem becomes an "Error: ..." tool result. Unexpected exceptions propagate.
@@ -55,17 +57,22 @@ jobsuche-client and a local Ollama model.
 ## Agent loop
 - `run_agent` in `agent.py`. Limits: 6 model calls, the last one always the report call; a 600 s time budget, of which 120 s are reserved for the report.
 - Messages: one system message with the instructions and the CV, identical in every call so Ollama caches it; then the request as a user message.
-- Gathering is a `for ... in range` loop. It stops with `model_done` (a reply without tool calls), `max_calls` or `time_budget` (only the report reserve is left).
+- Gathering is a `for ... in range` loop. It stops with `model_done` (a reply without tool calls), `max_calls`, `time_budget` (only the report reserve is left) or `cut_off` (a reply hit `num_predict`).
+- The system prompt asks for one short sentence and no tool call once the model has enough. Our code never uses that text, and a long reply costs a minute or more on CPU.
 - Before every further gathering call, one short user message reminds the model to call a tool or reply. llama3.2 needs it to see the tool list again. It is never sent before the report call.
-- The report call has no tools. Its JSON schema goes into `format` and into the prompt. Bounds: at most `max_details` items, 5 skills of up to 20 characters per list, and a one-sentence reason of up to 100 characters, so the report fits `num_predict` 512. Longer values are cut in code, never rejected.
-- Facts from code: only items whose ref is in `JobTools.details` survive. Title, employer and city come from the BA. Dropped refs are recorded. Items are sorted by fit (strong, partial, weak), keeping the model's order within each level.
-- Every step emits a typed event (model call, tool call, stop, report) with `elapsed_s`. A tool call event carries `error` and `repeat` (answered from an earlier result, set when `JobTools.repeated_calls` rose during the dispatch). `OllamaError` propagates; an invalid report raises `AgentError` with messages that leave out input values.
+- A cut-off gathering reply ends gathering, not the run: the trace shows the call with its stats, its tool calls are lost and never run, the reminder sent before it is removed, and the report is made from what was fetched. A cut-off report reply raises `ReplyCutOffError`.
+- The report covers exactly the fetched jobs. Its JSON schema goes into `format` and into the prompt: `ref` is an `enum` of the fetched refs in fetch order, and the items array has `minItems` and `maxItems` equal to their number. Ollama turns `format` into a grammar, so the model can use only these refs (it could still repeat one). The prompt lists each job by ref and title.
+- Without fetched details there is no report call: a `report_skipped` event, no items and `AgentResult.report_skipped`.
+- Report bounds: at most `max_details` items, 5 skills of up to 20 characters per list, and a one-sentence reason of up to 100 characters, so the report fits `num_predict` 512. Longer values are cut in code, never rejected.
+- Facts from code: only items whose ref is in `JobTools.details` survive. Title, employer and city come from the BA. Dropped refs are recorded, and so are fetched refs without a kept item (`refs_missing`). Items are sorted by fit (strong, partial, weak), keeping the model's order within each level.
+- Every step emits a typed event (model call, tool call, stop, report skipped, report) with `elapsed_s`. A model call event carries `cut_off`. A tool call event carries `error` and `repeat` (answered from an earlier result, set when `JobTools.repeated_calls` rose during the dispatch). `OllamaError` propagates; an invalid report raises `AgentError` with messages that leave out input values.
 - Never put Pydantic models with docstrings or `type` aliases into schemas the model reads: docstrings become descriptions and `type` aliases become `$defs`.
 
 ## CLI
 - `job-match --cv PATH [--model NAME] [--json] REQUEST`. The CV is `.md` or `.txt` with at most 8,000 characters until PR 6 replaces it with a compact profile.
-- Event lines go to stderr as they happen; a tool line ends in `ok`, `error` or `repeat`. The report goes to stdout as a table, or as JSON with `--json`. The CV text is never printed, not even in error messages.
-- Exit codes: 0 success; 1 runtime error (Ollama, context overflow, invalid report, or every BA call of the run failed); 2 usage error (arguments, CV file, `OLLAMA_*` values).
+- Event lines go to stderr as they happen; a tool line ends in `ok`, `error` or `repeat`. A cut-off model call ends in "cut off at the token limit"; the report line names the dropped and the missing refs; a skipped report gets "report skipped: no job details were fetched". The CV text is never printed, not even in error messages.
+- The report goes to stdout as a table, or as JSON with `--json`. A skipped report prints "No job details were fetched, so no job was rated." and never "No matching jobs found.", because the search may have found jobs.
+- Exit codes: 0 success, also after a cut-off gathering call; 1 runtime error (Ollama, context overflow, a cut-off report reply, invalid report, or every BA call of the run failed); 2 usage error (arguments, CV file, `OLLAMA_*` values).
 - Tests use `FakeModel` and `FakeClock` from `tests/fakes.py`; they never start Ollama or reach the BA.
 
 ## Privacy
