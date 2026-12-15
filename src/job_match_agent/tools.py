@@ -153,14 +153,19 @@ class JobTools:
         return self._details
 
     def specs(self) -> tuple[ToolSpec, ...]:
-        """The tool specs to send to the model."""
+        """The tool specs to send to the model.
+
+        They state the per-run limits from the settings, never the calls left,
+        so they stay the same in every call and the prompt cache stays valid.
+        """
         return (
             ToolSpec(
                 name=SEARCH_JOBS,
                 description=(
                     "Search the job board of the Bundesagentur für Arbeit "
                     f"(Germany). Returns at most {self._max_results} jobs as JSON: "
-                    "{total, jobs: [{ref, title, employer, city}]}."
+                    "{total, jobs: [{ref, title, employer, city}]}. "
+                    f"At most {_calls(self._max_searches)} per run."
                 ),
                 parameters=model_schema(SearchJobsArgs),
             ),
@@ -170,7 +175,8 @@ class JobTools:
                     "Get the ad of one job found by search_jobs, by its ref. "
                     "Returns JSON: {ref, title, employer, city, description, "
                     "truncated}. The description is cut to "
-                    f"{self._max_description_chars} characters."
+                    f"{self._max_description_chars} characters. "
+                    f"At most {_calls(self._max_details)} per run."
                 ),
                 parameters=model_schema(JobDetailsArgs),
             ),
@@ -322,6 +328,10 @@ def _parse[A: _Args](model: type[A], call: ToolCall) -> A:
         raise _InvalidArguments(
             f"Error: invalid arguments for {call.name}: {compact_errors(exc)}"
         ) from None
+
+
+def _calls(count: int) -> str:
+    return "1 call" if count == 1 else f"{count} calls"
 
 
 def _search_key(args: SearchJobsArgs) -> tuple[str, str, int]:

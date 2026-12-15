@@ -92,8 +92,16 @@ async def test_specs_shape() -> None:
 
     assert [spec.name for spec in specs] == ["search_jobs", "get_job_details"]
     search_spec, details_spec = specs
-    assert "at most 10 jobs" in search_spec.description
-    assert "cut to 1500 characters" in details_spec.description
+    assert search_spec.description == (
+        "Search the job board of the Bundesagentur für Arbeit (Germany). "
+        "Returns at most 10 jobs as JSON: {total, jobs: [{ref, title, employer, "
+        "city}]}. At most 2 calls per run."
+    )
+    assert details_spec.description == (
+        "Get the ad of one job found by search_jobs, by its ref. Returns JSON: "
+        "{ref, title, employer, city, description, truncated}. The description "
+        "is cut to 1500 characters. At most 4 calls per run."
+    )
     fields = SearchJobsArgs.model_fields
     assert search_spec.parameters == {
         "type": "object",
@@ -135,6 +143,39 @@ async def test_specs_shape() -> None:
         assert '"title"' not in json.dumps(spec.parameters)
     for model in (SearchJobsArgs, JobDetailsArgs):
         assert all(field.description for field in model.model_fields.values())
+
+
+async def test_specs_state_the_configured_limits() -> None:
+    async with JobsucheClient() as client:
+        tools = JobTools(
+            client,
+            max_searches=1,
+            max_details=3,
+            max_results=5,
+            max_description_chars=800,
+        )
+        search_spec, details_spec = tools.specs()
+
+    assert search_spec.description == (
+        "Search the job board of the Bundesagentur für Arbeit (Germany). "
+        "Returns at most 5 jobs as JSON: {total, jobs: [{ref, title, employer, "
+        "city}]}. At most 1 call per run."
+    )
+    assert details_spec.description == (
+        "Get the ad of one job found by search_jobs, by its ref. Returns JSON: "
+        "{ref, title, employer, city, description, truncated}. The description "
+        "is cut to 800 characters. At most 3 calls per run."
+    )
+
+
+async def test_specs_stay_the_same_as_calls_are_used(load_fixture: Loader) -> None:
+    tools, client, _ = make_tools(fixture_router(load_fixture))
+    before = tools.specs()
+    async with client:
+        await tools.dispatch(search())
+        await tools.dispatch(details())
+
+    assert tools.specs() == before
 
 
 # 2. search_jobs
