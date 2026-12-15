@@ -1,0 +1,292 @@
+"""Job-search tools the model may call: ``search_jobs`` and ``get_job_details``.
+
+Privacy: the argument length limits keep CV text out of BA queries, so only
+short search terms leave the PC. Facts for the report come from
+``JobTools.details``, never from the model's retelling of a tool result.
+"""
+
+import json
+from collections.abc import Mapping
+
+from jobsuche_client import JobBase, JobDetails, JobsucheClient, JobsucheError
+from pydantic import BaseModel, ConfigDict, Field, JsonValue, ValidationError
+
+from job_match_agent.chat import JsonObject, ToolCall, ToolMessage, ToolSpec
+
+SEARCH_JOBS = "search_jobs"
+GET_JOB_DETAILS = "get_job_details"
+MAX_PAGE_SIZE = 500  # JobsucheClient.search accepts size 1 to 500
+
+
+class _Args(BaseModel):
+    """Tool arguments: whitespace is stripped, unknown arguments are ignored.
+
+    ``JobTools`` tells the model which unknown arguments it ignored, which is
+    cheaper on CPU than rejecting the call and spending another model turn.
+    """
+
+    model_config = ConfigDict(str_strip_whitespace=True, extra="ignore")
+
+
+# No docstrings on the argument models: Pydantic would copy them into the
+# schema as a top-level description, repeating the ToolSpec description.
+
+
+class SearchJobsArgs(_Args):
+    what: str = Field(
+        min_length=2,
+        max_length=80,
+        description=(
+            "Job title or skill keywords, e.g. 'Softwareentwickler Python'. "
+            "Short search terms only."
+        ),
+    )
+    where: str = Field(
+        min_length=2,
+        max_length=60,
+        description="City or region in Germany, e.g. 'Hamburg'.",
+    )
+    radius_km: int = Field(
+        default=25, ge=0, le=100, description="Search radius around 'where' in km."
+    )
+
+
+class JobDetailsArgs(_Args):
+    ref: str = Field(
+        min_length=1, description="The 'ref' of a job returned by search_jobs."
+    )
+
+
+_ARG_MODELS: dict[str, type[_Args]] = {
+    SEARCH_JOBS: SearchJobsArgs,
+    GET_JOB_DETAILS: JobDetailsArgs,
+}
+
+
+class _InvalidArguments(Exception):
+    """Tool arguments failed validation. The message is the tool result."""
+
+
+class JobTools:
+    """The job-search tools of one agent run, with per-run call limits.
+
+    ``dispatch`` turns every expected problem into a short ``Error: ...`` tool
+    result for the model and lets unexpected exceptions propagate.
+    """
+
+    def __init__(
+        self,
+        client: JobsucheClient,
+        *,
+        max_searches: int = 2,
+        max_details: int = 4,
+        max_results: int = 10,
+        max_description_chars: int = 1500,
+    ) -> None:
+        if max_searches < 1:
+            raise ValueError(f"max_searches must be >= 1, got {max_searches}")
+        if max_details < 1:
+            raise ValueError(f"max_details must be >= 1, got {max_details}")
+        if not 1 <= max_results <= MAX_PAGE_SIZE:
+            raise ValueError(
+                f"max_results must be between 1 and {MAX_PAGE_SIZE}, got {max_results}"
+            )
+        if max_description_chars < 1:
+            raise ValueError(
+                f"max_description_chars must be >= 1, got {max_description_chars}"
+            )
+        self._client = client
+        self._max_searches = max_searches
+        self._max_details = max_details
+        self._max_results = max_results
+        self._max_description_chars = max_description_chars
+        self._searches = 0
+        self._detail_fetches = 0
+        self._seen: dict[str, None] = {}  # ordered set of refs, first seen first
+        self._details: dict[str, JobDetails] = {}
+
+    @property
+    def seen_refs(self) -> tuple[str, ...]:
+        """Refs returned by ``search_jobs`` in this run, in first-seen order."""
+        return tuple(self._seen)
+
+    @property
+    def details(self) -> Mapping[str, JobDetails]:
+        """Full, untrimmed details fetched in this run, keyed by requested ref."""
+        return self._details
+
+    def specs(self) -> tuple[ToolSpec, ...]:
+        """The tool specs to send to the model."""
+        return (
+            ToolSpec(
+                name=SEARCH_JOBS,
+                description=(
+                    "Search the job board of the Bundesagentur für Arbeit "
+                    f"(Germany). Returns at most {self._max_results} jobs as JSON: "
+                    "{total, jobs: [{ref, title, employer, city}]}."
+                ),
+                parameters=_schema_without_titles(SearchJobsArgs.model_json_schema()),
+            ),
+            ToolSpec(
+                name=GET_JOB_DETAILS,
+                description=(
+                    "Get the ad of one job found by search_jobs, by its ref. "
+                    "Returns JSON: {ref, title, employer, city, description, "
+                    "truncated}. The description is cut to "
+                    f"{self._max_description_chars} characters."
+                ),
+                parameters=_schema_without_titles(JobDetailsArgs.model_json_schema()),
+            ),
+        )
+
+    async def dispatch(self, call: ToolCall) -> ToolMessage:
+        """Run one tool call and return its result for the model."""
+        return ToolMessage(tool_name=call.name, content=await self._run(call))
+
+    async def _run(self, call: ToolCall) -> str:
+        args_model = _ARG_MODELS.get(call.name)
+        if args_model is None:
+            return (
+                f"Error: unknown tool {call.name!r}. "
+                f"Valid tools: {', '.join(_ARG_MODELS)}."
+            )
+        ignored = [
+            name for name in call.arguments if name not in args_model.model_fields
+        ]
+        note = (
+            f"Note: ignored unknown arguments: {', '.join(ignored)}.\n"
+            if ignored
+            else ""
+        )
+        try:
+            # _ARG_MODELS has exactly these two tools.
+            if call.name == SEARCH_JOBS:
+                body = await self._search(_parse(SearchJobsArgs, call))
+            else:
+                body = await self._job_details(_parse(JobDetailsArgs, call))
+        except _InvalidArguments as exc:
+            body = str(exc)
+        except JobsucheError as exc:
+            body = _job_board_error(exc)
+        return note + body
+
+    async def _search(self, args: SearchJobsArgs) -> str:
+        if self._searches >= self._max_searches:
+            return (
+                f"Error: search limit reached ({self._max_searches} per run). "
+                "Work with the jobs already found."
+            )
+        # Counted before the call: a failing API must not earn extra attempts.
+        self._searches += 1
+        result = await self._client.search(
+            args.what, args.where, radius_km=args.radius_km, size=self._max_results
+        )
+        jobs = result.jobs[: self._max_results]
+        for job in jobs:
+            self._seen[job.reference_number] = None
+        return _to_json(
+            {
+                "total": result.total,
+                "jobs": [
+                    {
+                        "ref": job.reference_number,
+                        "title": job.title,
+                        "employer": job.employer,
+                        "city": _city(job),
+                    }
+                    for job in jobs
+                ],
+            }
+        )
+
+    async def _job_details(self, args: JobDetailsArgs) -> str:
+        ref = args.ref
+        if ref not in self._seen:
+            if not self._seen:
+                return (
+                    f"Error: unknown ref {ref!r}. No refs are known yet: "
+                    "call search_jobs first."
+                )
+            return f"Error: unknown ref {ref!r}. Valid refs: {', '.join(self._seen)}."
+        if ref in self._details:
+            return (
+                f"Note: the details of {ref} were already returned earlier "
+                "in this conversation."
+            )
+        if self._detail_fetches >= self._max_details:
+            return (
+                f"Error: details limit reached ({self._max_details} per run). "
+                "Work with the details already returned."
+            )
+        # Counted before the call: a failing API must not earn extra attempts.
+        self._detail_fetches += 1
+        details = await self._client.details(ref)
+        self._details[ref] = details
+        description = details.description or ""
+        return _to_json(
+            {
+                "ref": ref,
+                "title": details.title,
+                "employer": details.employer,
+                "city": _city(details),
+                "description": description[: self._max_description_chars],
+                "truncated": len(description) > self._max_description_chars,
+            }
+        )
+
+
+def _parse[A: _Args](model: type[A], call: ToolCall) -> A:
+    """Validate ``call.arguments``; raise ``_InvalidArguments`` with a short text."""
+    try:
+        return model.model_validate(call.arguments)
+    except ValidationError as exc:
+        problems = "; ".join(
+            f"{'.'.join(str(part) for part in error['loc'])}: {error['msg']}"
+            for error in exc.errors(include_url=False)
+        )
+        raise _InvalidArguments(
+            f"Error: invalid arguments for {call.name}: {problems}"
+        ) from None
+
+
+def _job_board_error(exc: JobsucheError) -> str:
+    """Short text for a BA failure, without the URL."""
+    if exc.status_code is None:
+        return "Error: the job board did not respond."
+    return f"Error: the job board returned HTTP {exc.status_code}."
+
+
+def _city(job: JobBase) -> str | None:
+    """The first city among the job's locations, if any."""
+    for location in job.locations:
+        if location.address is not None and location.address.city:
+            return location.address.city
+    return None
+
+
+def _to_json(value: JsonValue) -> str:
+    """Compact JSON with umlauts kept as they are: fewer prompt tokens."""
+    return json.dumps(value, ensure_ascii=False, separators=(",", ":"))
+
+
+def _schema_without_titles(schema: JsonObject) -> JsonObject:
+    """Drop the ``title`` keys Pydantic adds; they only cost prompt tokens.
+
+    Keys inside ``properties`` are field names, so a field called ``title``
+    is kept.
+    """
+    out: JsonObject = {}
+    for key, value in schema.items():
+        if key == "properties" and isinstance(value, dict):
+            out[key] = {name: _without_titles(sub) for name, sub in value.items()}
+        elif key != "title":
+            out[key] = _without_titles(value)
+    return out
+
+
+def _without_titles(value: JsonValue) -> JsonValue:
+    if isinstance(value, dict):
+        return _schema_without_titles(value)
+    if isinstance(value, list):
+        return [_without_titles(item) for item in value]
+    return value
