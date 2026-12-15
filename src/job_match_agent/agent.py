@@ -2,15 +2,16 @@
 
 1. Gathering: the model calls tools until it replies without a tool call,
    the call limit is reached, or the time left is only the report reserve.
-2. Report: one call without tools, constrained to a JSON schema.
+2. Report: one call without tools, constrained to a JSON schema with one
+   item per fetched job. Skipped when no job details were fetched.
 3. Facts from code: report items survive only for jobs whose details were
    fetched; title, employer and city come from those details.
 """
 
 import json
 import time
-from collections.abc import Callable
-from typing import Annotated, Literal, Self
+from collections.abc import Callable, Sequence
+from typing import Annotated, Literal, Self, cast
 
 from pydantic import BaseModel, ConfigDict, Field, ValidationError, model_validator
 
@@ -99,15 +100,23 @@ class StopEvent(_Frozen):
     reason: StopReason
 
 
+class ReportSkippedEvent(_Frozen):
+    """No job details were fetched, so there was no report call."""
+
+    kind: Literal["report_skipped"] = "report_skipped"
+    elapsed_s: float
+
+
 class ReportEvent(_Frozen):
     kind: Literal["report"] = "report"
     elapsed_s: float
     items_kept: int
     refs_dropped: tuple[str, ...]
+    refs_missing: tuple[str, ...]  # fetched, but no item kept
 
 
 AgentEvent = Annotated[
-    ModelCallEvent | ToolCallEvent | StopEvent | ReportEvent,
+    ModelCallEvent | ToolCallEvent | StopEvent | ReportSkippedEvent | ReportEvent,
     Field(discriminator="kind"),
 ]
 
@@ -158,18 +167,27 @@ class AgentResult(_Frozen):
     items: tuple[ReportItem, ...]
     events: tuple[AgentEvent, ...]
     stop_reason: StopReason
+    report_skipped: bool  # no job details were fetched, so no job was rated
     duration_s: float
 
 
-def report_schema(max_items: int) -> JsonObject:
-    """The ``ReportDraft`` schema with at most ``max_items`` items."""
+def report_schema(refs: Sequence[str]) -> JsonObject:
+    """The ``ReportDraft`` schema for exactly one item per ref in ``refs``.
+
+    Ollama turns ``format`` into a grammar, so the model can use only these
+    refs and must write one item per job (it could still repeat a ref).
+    """
+    item = model_schema(DraftItem)
+    properties = cast(JsonObject, item["properties"])  # an object schema's fields
+    properties["ref"] = {"type": "string", "enum": list(refs)}
     return {
         "type": "object",
         "properties": {
             "items": {
                 "type": "array",
-                "items": model_schema(DraftItem),
-                "maxItems": max_items,
+                "items": item,
+                "minItems": len(refs),
+                "maxItems": len(refs),
             }
         },
         "required": ["items"],
@@ -192,14 +210,14 @@ def system_prompt(cv_text: str) -> str:
     )
 
 
-def report_prompt(schema: JsonObject, max_items: int) -> str:
-    """The request for the report, with the schema the reply must follow."""
+def report_prompt(schema: JsonObject, jobs: Sequence[tuple[str, str]]) -> str:
+    """The request for the report: the schema, and the jobs as (ref, title)."""
     schema_json = json.dumps(schema, ensure_ascii=False, separators=(",", ":"))
+    job_lines = "".join(f"\n  - {ref}: {title}" for ref, title in jobs)
     return (
         "Write the report now. Reply only with JSON that follows this schema:\n"
         f"{schema_json}\n"
-        f"- At most {max_items} items: one per job whose details you read with "
-        "get_job_details, identified by its ref.\n"
+        f"- One item for each of these jobs, identified by its ref:{job_lines}\n"
         "- fit: strong, partial or weak, judged against the CV. Best fit first.\n"
         f"- matched_skills and missing_skills: at most {MAX_SKILLS} short "
         "entries each.\n"
@@ -224,8 +242,8 @@ async def run_agent(
     """Run one search for ``request`` and return the checked report.
 
     ``OllamaError`` propagates. Tool problems reach the model as tool
-    results. Raises ``AgentError`` if the report is not valid JSON for the
-    schema.
+    results. Without fetched job details there is no report call. Raises
+    ``AgentError`` if the report is not valid JSON for the schema.
     """
     start = clock()
     events: list[AgentEvent] = []
@@ -297,9 +315,19 @@ async def run_agent(
             )
     emit(StopEvent(elapsed_s=elapsed(), reason=stop_reason))
 
-    # 2. Report: no tools, constrained to the schema.
-    schema = report_schema(tools.max_details)
-    messages.append(UserMessage(content=report_prompt(schema, tools.max_details)))
+    # 2. Report: one item per fetched job, no tools, constrained to the schema.
+    jobs = [(ref, details.title) for ref, details in tools.details.items()]
+    if not jobs:
+        emit(ReportSkippedEvent(elapsed_s=elapsed()))
+        return AgentResult(
+            items=(),
+            events=tuple(events),
+            stop_reason=stop_reason,
+            report_skipped=True,
+            duration_s=elapsed(),
+        )
+    schema = report_schema([ref for ref, _ in jobs])
+    messages.append(UserMessage(content=report_prompt(schema, jobs)))
     result = await call_model("report", (), schema)
     try:
         draft = ReportDraft.model_validate_json(result.message.content)
@@ -309,23 +337,32 @@ async def run_agent(
         ) from None
 
     # 3. Facts from code.
-    items, dropped = _check_facts(draft, tools)
-    emit(ReportEvent(elapsed_s=elapsed(), items_kept=len(items), refs_dropped=dropped))
+    items, dropped, missing = _check_facts(draft, tools)
+    emit(
+        ReportEvent(
+            elapsed_s=elapsed(),
+            items_kept=len(items),
+            refs_dropped=dropped,
+            refs_missing=missing,
+        )
+    )
     return AgentResult(
         items=items,
         events=tuple(events),
         stop_reason=stop_reason,
+        report_skipped=False,
         duration_s=elapsed(),
     )
 
 
 def _check_facts(
     draft: ReportDraft, tools: JobTools
-) -> tuple[tuple[ReportItem, ...], tuple[str, ...]]:
+) -> tuple[tuple[ReportItem, ...], tuple[str, ...], tuple[str, ...]]:
     """Keep items for fetched jobs, add facts from the BA, sort by fit.
 
     Unknown and repeated refs are dropped. Each kept ref is a distinct key of
-    ``tools.details``, so at most ``max_details`` items survive.
+    ``tools.details``, so at most ``max_details`` items survive. Returns the
+    kept items, the dropped refs, and the fetched refs without a kept item.
     """
     kept: list[ReportItem] = []
     dropped: list[str] = []
@@ -346,8 +383,10 @@ def _check_facts(
                 reason=_cut(item.reason, MAX_REASON_CHARS),
             )
         )
+    kept_refs = {item.ref for item in kept}
+    missing = tuple(ref for ref in tools.details if ref not in kept_refs)
     kept.sort(key=lambda item: _FIT_ORDER[item.fit])  # stable: model order per fit
-    return tuple(kept), tuple(dropped)
+    return tuple(kept), tuple(dropped), missing
 
 
 def _cut_skills(skills: list[str]) -> tuple[str, ...]:

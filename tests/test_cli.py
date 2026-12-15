@@ -21,6 +21,7 @@ from job_match_agent.agent import (
     ModelCallEvent,
     ReportEvent,
     ReportItem,
+    ReportSkippedEvent,
     StopEvent,
     ToolCallEvent,
 )
@@ -118,7 +119,9 @@ def test_prints_events_and_table(
     assert events[4].endswith("-> no tool call")
     assert "gathering stopped: model_done" in events[5]
     assert "model call 4 (report)" in events[6]
-    assert events[7].endswith("report: 1 jobs kept, refs dropped: none")
+    assert events[7].endswith(
+        "report: 1 jobs kept, refs dropped: none, refs missing: none"
+    )
     assert_no_cv_text(out, err)
     assert patched.model_name is None
     assert patched.model is not None and patched.model.closed
@@ -138,6 +141,7 @@ def test_json_output(
     assert [item["ref"] for item in result["items"]] == [REF1]
     assert result["items"][0]["employer"] == "Cs2 ITEC"
     assert result["stop_reason"] == "model_done"
+    assert result["report_skipped"] is False
     assert [event["kind"] for event in result["events"]][-2:] == [
         "model_call",
         "report",
@@ -157,15 +161,40 @@ def test_model_option_is_passed_on(
     assert patched.model_name == "granite4.1:3b"
 
 
-def test_no_tool_calls_and_no_jobs(
+def test_no_details_fetched(
     load_fixture: Loader,
     monkeypatch: pytest.MonkeyPatch,
     capsys: pytest.CaptureFixture[str],
 ) -> None:
-    patch(monkeypatch, [reply("Done."), report_reply()], ba_router(load_fixture))
+    script = [reply("", search_call()), reply("Done.")]
+    patch(monkeypatch, script, ba_router(load_fixture))
 
     assert cli.main(["--cv", str(SAMPLE_CV), REQUEST]) == 0
-    assert capsys.readouterr().out == "No matching jobs found.\n"
+    out, err = capsys.readouterr()
+    # The search found jobs, so stdout must not claim that none match.
+    assert out == "No job details were fetched, so no job was rated.\n"
+    assert err.splitlines()[-1].endswith("report skipped: no job details were fetched")
+
+
+def test_report_kept_no_job(
+    load_fixture: Loader,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    script = [
+        reply("", search_call()),
+        reply("", details_call(REF1)),
+        reply("Done."),
+        report_reply(report_item("99999-1-S")),
+    ]
+    patch(monkeypatch, script, ba_router(load_fixture))
+
+    assert cli.main(["--cv", str(SAMPLE_CV), REQUEST]) == 0
+    out, err = capsys.readouterr()
+    assert out == "No matching jobs found.\n"
+    assert err.splitlines()[-1].endswith(
+        f"report: 0 jobs kept, refs dropped: 99999-1-S, refs missing: {REF1}"
+    )
 
 
 def test_one_failed_search_is_not_an_outage(
@@ -187,14 +216,13 @@ def test_one_failed_search_is_not_an_outage(
         reply("", search_call()),
         reply("", search_call("Softwareentwickler")),
         reply("Done."),
-        report_reply(),
     ]
     patch(monkeypatch, script, flaky)
 
     assert cli.main(["--cv", str(SAMPLE_CV), REQUEST]) == 0
     out, err = capsys.readouterr()
     assert "search_jobs" in err and ": error," in err
-    assert out == "No matching jobs found.\n"
+    assert out == "No job details were fetched, so no job was rated.\n"
 
 
 # 2. Runtime errors: exit 1
@@ -207,7 +235,6 @@ def test_job_board_outage(
         reply("", search_call()),
         reply("", search_call("Softwareentwickler")),
         reply("Done."),
-        report_reply(),
     ]
     patch(monkeypatch, script, lambda request: httpx.Response(503))
 
@@ -233,7 +260,12 @@ def test_job_board_outage(
             "Shorten the CV or raise OLLAMA_NUM_CTX.\n",
         ),
         (
-            [reply("Done."), reply("no JSON here")],
+            [
+                reply("", search_call()),
+                reply("", details_call(REF1)),
+                reply("Done."),
+                reply("no JSON here"),
+            ],
             "job-match: error: The model's report is not valid: Invalid JSON",
         ),
     ],
@@ -416,9 +448,20 @@ def test_format_event_lines() -> None:
     assert cli.format_event(StopEvent(elapsed_s=30.0, reason="time_budget")) == (
         "[  30.0 s] gathering stopped: time_budget"
     )
-    report = ReportEvent(elapsed_s=99.0, items_kept=2, refs_dropped=("1-S", "2-S"))
+    assert cli.format_event(ReportSkippedEvent(elapsed_s=10.0)) == (
+        "[  10.0 s] report skipped: no job details were fetched"
+    )
+    report = ReportEvent(
+        elapsed_s=150.0, items_kept=1, refs_dropped=(), refs_missing=("2-S",)
+    )
     assert cli.format_event(report) == (
-        "[  99.0 s] report: 2 jobs kept, refs dropped: 1-S, 2-S"
+        "[ 150.0 s] report: 1 jobs kept, refs dropped: none, refs missing: 2-S"
+    )
+    report = ReportEvent(
+        elapsed_s=99.0, items_kept=2, refs_dropped=("1-S", "2-S"), refs_missing=()
+    )
+    assert cli.format_event(report) == (
+        "[  99.0 s] report: 2 jobs kept, refs dropped: 1-S, 2-S, refs missing: none"
     )
 
 

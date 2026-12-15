@@ -22,6 +22,7 @@ from job_match_agent.agent import (
     AgentEvent,
     ModelCallEvent,
     ReportItem,
+    ReportSkippedEvent,
     StopEvent,
     ToolCallEvent,
     run_agent,
@@ -36,6 +37,7 @@ CV_SUFFIXES = (".md", ".txt")
 # PR 6 replaces the raw CV in the prompt with a compact profile.
 MAX_CV_CHARS = 8000
 BA_TIMEOUT_S = 15.0
+NOTHING_RATED = "No job details were fetched, so no job was rated."
 
 
 class CvError(Exception):
@@ -140,7 +142,13 @@ async def _run(model: OllamaChat, cv_text: str, args: Args) -> int:
     if tools.job_board_calls and tools.job_board_errors == tools.job_board_calls:
         _error("the BA job board did not answer any request; try again later")
         return EXIT_RUNTIME
-    print(result.model_dump_json(indent=2) if args.json else format_table(result.items))
+    if args.json:
+        print(result.model_dump_json(indent=2))
+    elif result.report_skipped:
+        # The search may have found jobs; none was rated without details.
+        print(NOTHING_RATED)
+    else:
+        print(format_table(result.items))
     return EXIT_OK
 
 
@@ -163,8 +171,14 @@ def format_event(event: AgentEvent) -> str:
         )
     if isinstance(event, StopEvent):
         return f"{prefix} gathering stopped: {event.reason}"
+    if isinstance(event, ReportSkippedEvent):
+        return f"{prefix} report skipped: no job details were fetched"
     dropped = ", ".join(event.refs_dropped) or "none"
-    return f"{prefix} report: {event.items_kept} jobs kept, refs dropped: {dropped}"
+    missing = ", ".join(event.refs_missing) or "none"
+    return (
+        f"{prefix} report: {event.items_kept} jobs kept, refs dropped: {dropped}, "
+        f"refs missing: {missing}"
+    )
 
 
 def format_table(items: Sequence[ReportItem]) -> str:
