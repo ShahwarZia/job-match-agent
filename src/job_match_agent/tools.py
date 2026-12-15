@@ -116,6 +116,7 @@ class JobTools:
         self._detail_fetches = 0
         self._job_board_calls = 0
         self._job_board_errors = 0
+        self._repeated_calls = 0
         self._seen: dict[str, None] = {}  # ordered set of refs, first seen first
         self._details: dict[str, JobDetails] = {}
         self._requested: set[str] = set()  # refs whose details call was counted
@@ -135,6 +136,11 @@ class JobTools:
     def job_board_errors(self) -> int:
         """Calls to the BA API in this run that raised ``JobsucheError``."""
         return self._job_board_errors
+
+    @property
+    def repeated_calls(self) -> int:
+        """Calls answered with a note that their result was returned earlier."""
+        return self._repeated_calls
 
     @property
     def seen_refs(self) -> tuple[str, ...]:
@@ -205,6 +211,7 @@ class JobTools:
     async def _search(self, args: SearchJobsArgs) -> str:
         key = _search_key(args)
         if key in self._searched:
+            self._repeated_calls += 1
             return (
                 "Note: the results of this search were already returned earlier "
                 f"in this conversation. {self._next_steps()}"
@@ -250,6 +257,7 @@ class JobTools:
                 )
             return f"Error: unknown ref {ref!r}. Valid refs: {', '.join(self._seen)}."
         if ref in self._details:
+            self._repeated_calls += 1
             return (
                 f"Note: the details of {ref} were already returned earlier "
                 f"in this conversation. {self._next_steps()}"

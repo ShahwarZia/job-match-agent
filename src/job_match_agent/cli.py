@@ -157,7 +157,7 @@ def format_event(event: AgentEvent) -> str:
         )
     if isinstance(event, ToolCallEvent):
         arguments = json.dumps(event.arguments, ensure_ascii=False)
-        status = "error" if event.error else "ok"
+        status = "error" if event.error else "repeat" if event.repeat else "ok"
         return (
             f"{prefix}   {event.name} {arguments}: {status}, {event.result_chars} chars"
         )

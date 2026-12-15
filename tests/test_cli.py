@@ -396,7 +396,11 @@ def test_format_event_lines() -> None:
         name="get_job_details",
         arguments={"ref": REF1},
         error=True,
+        repeat=False,
         result_chars=80,
+    )
+    repeat_call = tool_call.model_copy(
+        update={"error": False, "repeat": True, "result_chars": 300}
     )
     assert cli.format_event(model_call) == (
         "[  12.3 s] model call 2 (gather): 10.0 s, 1500 prompt tokens "
@@ -405,6 +409,9 @@ def test_format_event_lines() -> None:
     assert cli.format_event(report_call).endswith("-> no tool call")
     assert cli.format_event(tool_call) == (
         '[  12.5 s]   get_job_details {"ref": "13645-283946-S"}: error, 80 chars'
+    )
+    assert cli.format_event(repeat_call) == (
+        '[  12.5 s]   get_job_details {"ref": "13645-283946-S"}: repeat, 300 chars'
     )
     assert cli.format_event(StopEvent(elapsed_s=30.0, reason="time_budget")) == (
         "[  30.0 s] gathering stopped: time_budget"

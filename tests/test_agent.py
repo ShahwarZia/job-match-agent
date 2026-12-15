@@ -36,6 +36,7 @@ from job_match_agent.chat import (
     AssistantMessage,
     ChatResult,
     SystemMessage,
+    ToolCall,
     ToolMessage,
     UserMessage,
 )
@@ -61,8 +62,14 @@ REF1, REF2, REF3, REF4 = (
 REF1_TITLE = "Softwareentwickler / Test Engineer C++ und Python (m/w/d)"
 
 
-def ba_router(load_fixture: Loader) -> Handler:
+def ba_router(
+    load_fixture: Loader, requests: list[httpx.Request] | None = None
+) -> Handler:
+    """Serve the recorded BA fixtures; record each request in ``requests``."""
+
     def route(request: httpx.Request) -> httpx.Response:
+        if requests is not None:
+            requests.append(request)
         if request.url.path.endswith("/pc/v6/jobs"):
             return httpx.Response(200, json=load_fixture("ba/search_v6_arbeit.json"))
         return httpx.Response(200, json=load_fixture("ba/details_v4.json"))
@@ -76,12 +83,13 @@ async def run(
     *,
     limits: AgentLimits = DEFAULT_LIMITS,
     clock: FakeClock | None = None,
+    requests: list[httpx.Request] | None = None,
 ) -> tuple[AgentResult, FakeModel, list[AgentEvent], JobTools]:
     """Run the agent against a scripted model and the recorded BA fixtures."""
     clock = clock or FakeClock()
     model = FakeModel(script, clock=clock)
     seen: list[AgentEvent] = []
-    transport = httpx.MockTransport(ba_router(load_fixture))
+    transport = httpx.MockTransport(ba_router(load_fixture, requests))
     async with JobsucheClient(transport=transport, max_retries=0) as client:
         tools = JobTools(client)
         result = await run_agent(
@@ -202,6 +210,61 @@ async def test_event_details(load_fixture: Loader) -> None:
     assert isinstance(report_call, ModelCallEvent)
     assert (report_call.step, report_call.purpose) == (3, "report")
     assert report == ReportEvent(elapsed_s=30.0, items_kept=0, refs_dropped=())
+
+
+async def test_repeats_from_a_live_run(load_fixture: Loader) -> None:
+    """A live run: one search twice, then the details of one ref three times."""
+    requests: list[httpx.Request] = []
+    same_search = ToolCall(
+        name="search_jobs",
+        arguments={"where": "Kiel", "radius_km": "25", "what": "Python"},
+    )
+    result, model, _, tools = await run(
+        load_fixture,
+        [
+            reply("", search_call()),
+            reply("", same_search),
+            reply("", details_call(REF1)),
+            reply("", details_call(REF1)),
+            reply("", details_call(REF1)),
+            report_reply(report_item(REF1)),
+        ],
+        requests=requests,
+    )
+
+    # The BA got one search and one details request.
+    assert len(requests) == 2
+    assert requests[0].url.path.endswith("/pc/v6/jobs")
+    assert "/pc/v4/jobdetails/" in requests[1].url.path
+    tool_events = [e for e in result.events if isinstance(e, ToolCallEvent)]
+    assert [(e.repeat, e.error) for e in tool_events] == [
+        (False, False),
+        (True, False),
+        (False, False),
+        (True, False),
+        (True, False),
+    ]
+    assert tools.repeated_calls == 3
+    assert result.stop_reason == "max_calls"
+    # Each repeat note names the refs not fetched yet.
+    report_messages = model.received[-1].messages
+    notes = [m.content for m in report_messages if isinstance(m, ToolMessage)]
+    assert notes[1] == (
+        "Note: the results of this search were already returned earlier in this "
+        "conversation. Refs not fetched yet: 13645-283946-S, 10001-1004060594-S, "
+        "10001-1004060379-S, 12362-CR047206_6620CS-S, 10001-1004028442-S. "
+        "Next: call get_job_details with one of them, search with other words, "
+        "or reply without a tool call if you have enough."
+    )
+    details_note = (
+        "Note: the details of 13645-283946-S were already returned earlier in this "
+        "conversation. Refs not fetched yet: 10001-1004060594-S, "
+        "10001-1004060379-S, 12362-CR047206_6620CS-S, 10001-1004028442-S, "
+        "12362-TR301444_1530CS2-S. Next: call get_job_details with one of them, "
+        "search with other words, or reply without a tool call if you have enough."
+    )
+    assert notes[3:] == [details_note, details_note]
+    assert [item.ref for item in result.items] == [REF1]
 
 
 async def test_reminder_off(load_fixture: Loader) -> None:

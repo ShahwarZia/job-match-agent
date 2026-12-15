@@ -248,7 +248,7 @@ async def test_repeated_search_does_not_reach_the_ba(
     # The repeat took no search slot: the second of two still reached the BA.
     assert other.content.startswith('{"total":27,')
     assert len(requests) == 2
-    assert tools.job_board_calls == 2
+    assert (tools.job_board_calls, tools.repeated_calls) == (2, 1)
 
 
 async def test_search_with_another_radius_is_not_a_repeat(
@@ -299,6 +299,7 @@ async def test_failed_search_is_not_remembered(load_fixture: Loader) -> None:
     assert repeat.content.startswith(f"{SEARCH_REPEAT} Refs not fetched yet: ")
     assert len(requests) == 2
     assert (tools.job_board_calls, tools.job_board_errors) == (2, 1)
+    assert tools.repeated_calls == 1  # the retry after the failure is no repeat
 
 
 # 3. get_job_details
@@ -542,6 +543,7 @@ async def test_job_board_counters_skip_calls_that_never_reach_the_ba(
     tools, client, requests = make_tools(fixture_router(load_fixture))
     async with client:
         assert (tools.job_board_calls, tools.job_board_errors) == (0, 0)
+        assert tools.repeated_calls == 0
         await tools.dispatch(search(what="P"))  # invalid arguments
         await tools.dispatch(details("12345-1-S"))  # unknown ref
         await tools.dispatch(search())
@@ -551,6 +553,7 @@ async def test_job_board_counters_skip_calls_that_never_reach_the_ba(
 
     assert len(requests) == 2
     assert (tools.job_board_calls, tools.job_board_errors) == (2, 0)
+    assert tools.repeated_calls == 2
 
 
 @pytest.mark.parametrize(

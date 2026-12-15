@@ -89,6 +89,7 @@ class ToolCallEvent(_Frozen):
     name: str
     arguments: JsonObject
     error: bool
+    repeat: bool  # answered from an earlier result, without a BA call
     result_chars: int
 
 
@@ -280,6 +281,7 @@ async def run_agent(
             stop_reason = "model_done"
             break
         for call in result.message.tool_calls:
+            repeats_before = tools.repeated_calls
             tool_message = await tools.dispatch(call)
             messages.append(tool_message)
             emit(
@@ -289,6 +291,7 @@ async def run_agent(
                     name=call.name,
                     arguments=call.arguments,
                     error=is_error_result(tool_message.content),
+                    repeat=tools.repeated_calls > repeats_before,
                     result_chars=len(tool_message.content),
                 )
             )
