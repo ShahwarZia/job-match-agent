@@ -45,8 +45,10 @@ jobsuche-client and a local Ollama model.
 ## Job tools
 - Two tools: `search_jobs(what, where, radius_km)` and `get_job_details(ref)` in `tools.py`.
 - Privacy: the length limits (`what` ≤ 80, `where` ≤ 60 characters) keep CV text out of BA queries. Do not loosen them without asking.
-- Per run: 2 searches, 4 details, 10 results per search, descriptions cut to 1,500 characters. Failed BA calls count toward the limits; invalid arguments do not.
+- Per run: 2 searches, 4 details, 10 results per search, descriptions cut to 1,500 characters. Failed BA calls count toward the limits; invalid arguments and repeats do not.
 - Unknown arguments are ignored with a "Note: ..." line; every other expected problem becomes an "Error: ..." tool result. Unexpected exceptions propagate.
+- Repeats cost no BA call and no slot. A `search_jobs` call that matches an earlier successful search (`what` and `where` casefolded with whitespace collapsed, `radius_km` as validated), or a `get_job_details` call for a ref already fetched, gets a "Note: ..." that its result was returned earlier. A search that failed at the BA is not remembered, so trying it again reaches the BA and counts. `repeated_calls` counts repeats.
+- Next steps: both repeat notes and both limit errors end with the calls still possible, on the same line. While detail slots remain: up to 5 refs never requested, in first-seen order. While search and detail slots both remain: "search with other words". Always: "or reply without a tool call". With neither option, one sentence says nothing more can be fetched in this run. A ref counts as requested where its details call is counted, so a ref whose call failed is not listed. Keep these texts short: they cost prompt tokens in every later call.
 - Facts for the report and the language check come from `JobTools.details`, never from the model's output.
 - `tests/fixtures/ba/` are byte-identical copies of jobsuche-client's recorded fixtures. Refresh them only by copying, never edit them.
 
@@ -57,12 +59,12 @@ jobsuche-client and a local Ollama model.
 - Before every further gathering call, one short user message reminds the model to call a tool or reply. llama3.2 needs it to see the tool list again. It is never sent before the report call.
 - The report call has no tools. Its JSON schema goes into `format` and into the prompt. Bounds: at most `max_details` items, 5 skills of up to 20 characters per list, and a one-sentence reason of up to 100 characters, so the report fits `num_predict` 512. Longer values are cut in code, never rejected.
 - Facts from code: only items whose ref is in `JobTools.details` survive. Title, employer and city come from the BA. Dropped refs are recorded. Items are sorted by fit (strong, partial, weak), keeping the model's order within each level.
-- Every step emits a typed event (model call, tool call, stop, report) with `elapsed_s`. `OllamaError` propagates; an invalid report raises `AgentError` with messages that leave out input values.
+- Every step emits a typed event (model call, tool call, stop, report) with `elapsed_s`. A tool call event carries `error` and `repeat` (answered from an earlier result, set when `JobTools.repeated_calls` rose during the dispatch). `OllamaError` propagates; an invalid report raises `AgentError` with messages that leave out input values.
 - Never put Pydantic models with docstrings or `type` aliases into schemas the model reads: docstrings become descriptions and `type` aliases become `$defs`.
 
 ## CLI
 - `job-match --cv PATH [--model NAME] [--json] REQUEST`. The CV is `.md` or `.txt` with at most 8,000 characters until PR 6 replaces it with a compact profile.
-- Event lines go to stderr as they happen; the report goes to stdout as a table, or as JSON with `--json`. The CV text is never printed, not even in error messages.
+- Event lines go to stderr as they happen; a tool line ends in `ok`, `error` or `repeat`. The report goes to stdout as a table, or as JSON with `--json`. The CV text is never printed, not even in error messages.
 - Exit codes: 0 success; 1 runtime error (Ollama, context overflow, invalid report, or every BA call of the run failed); 2 usage error (arguments, CV file, `OLLAMA_*` values).
 - Tests use `FakeModel` and `FakeClock` from `tests/fakes.py`; they never start Ollama or reach the BA.
 
