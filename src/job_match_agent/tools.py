@@ -117,6 +117,7 @@ class JobTools:
         self._job_board_errors = 0
         self._seen: dict[str, None] = {}  # ordered set of refs, first seen first
         self._details: dict[str, JobDetails] = {}
+        self._searched: set[tuple[str, str, int]] = set()  # successful searches
 
     @property
     def max_details(self) -> int:
@@ -200,6 +201,12 @@ class JobTools:
         return note + body
 
     async def _search(self, args: SearchJobsArgs) -> str:
+        key = _search_key(args)
+        if key in self._searched:
+            return (
+                "Note: the results of this search were already returned earlier "
+                "in this conversation."
+            )
         if self._searches >= self._max_searches:
             return (
                 f"Error: search limit reached ({self._max_searches} per run). "
@@ -211,6 +218,8 @@ class JobTools:
         result = await self._client.search(
             args.what, args.where, radius_km=args.radius_km, size=self._max_results
         )
+        # Remembered only on success: a failed search may be tried again.
+        self._searched.add(key)
         jobs = result.jobs[: self._max_results]
         for job in jobs:
             self._seen[job.reference_number] = None
@@ -274,6 +283,15 @@ def _parse[A: _Args](model: type[A], call: ToolCall) -> A:
         raise _InvalidArguments(
             f"Error: invalid arguments for {call.name}: {compact_errors(exc)}"
         ) from None
+
+
+def _search_key(args: SearchJobsArgs) -> tuple[str, str, int]:
+    """Searches that differ only in case or whitespace get the same key."""
+    return (_normalize(args.what), _normalize(args.where), args.radius_km)
+
+
+def _normalize(text: str) -> str:
+    return " ".join(text.split()).casefold()
 
 
 def _job_board_error(exc: JobsucheError) -> str:

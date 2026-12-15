@@ -22,6 +22,10 @@ Loader = Callable[[str], dict[str, Any]]
 Handler = Callable[[httpx.Request], httpx.Response]
 
 DETAILS_REF = "13645-283946-S"  # in details_v4.json and first in the search list
+SEARCH_REPEAT = (
+    "Note: the results of this search were already returned earlier "
+    "in this conversation."
+)
 
 
 def fixture_router(load_fixture: Loader, search: str = "search_v6_arbeit") -> Handler:
@@ -212,6 +216,73 @@ async def test_unknown_arguments_are_ignored_with_a_note(load_fixture: Loader) -
     assert note == "Note: ignored unknown arguments: page, sort."
     assert json.loads(body)["total"] == 27
     assert requests[0].url.params["page"] == "1"  # the ignored page=2 was not used
+
+
+@pytest.mark.parametrize(
+    "arguments",
+    [
+        {"where": "Kiel", "radius_km": "25", "what": "Python Entwickler"},
+        {"what": "  python   ENTWICKLER ", "where": "KIEL"},
+        {"what": "Python\tEntwickler", "where": "Kiel", "radius_km": 25},
+    ],
+)
+async def test_repeated_search_does_not_reach_the_ba(
+    load_fixture: Loader, arguments: JsonObject
+) -> None:
+    tools, client, requests = make_tools(fixture_router(load_fixture))
+    async with client:
+        await tools.dispatch(search("Python Entwickler", "Kiel"))
+        repeat = await tools.dispatch(ToolCall(name="search_jobs", arguments=arguments))
+        other = await tools.dispatch(search("Data", "Kiel"))
+
+    assert repeat.content == SEARCH_REPEAT
+    # The repeat took no search slot: the second of two still reached the BA.
+    assert other.content.startswith('{"total":27,')
+    assert len(requests) == 2
+    assert tools.job_board_calls == 2
+
+
+async def test_search_with_another_radius_is_not_a_repeat(
+    load_fixture: Loader,
+) -> None:
+    tools, client, requests = make_tools(fixture_router(load_fixture))
+    async with client:
+        await tools.dispatch(search())
+        message = await tools.dispatch(search(radius_km=50))
+
+    assert message.content.startswith('{"total":27,')
+    assert len(requests) == 2
+
+
+async def test_repeat_check_comes_before_the_limit_check(load_fixture: Loader) -> None:
+    tools, client, requests = make_tools(fixture_router(load_fixture), max_searches=1)
+    async with client:
+        await tools.dispatch(search())
+        message = await tools.dispatch(search())
+
+    assert message.content == SEARCH_REPEAT
+    assert len(requests) == 1
+
+
+async def test_failed_search_is_not_remembered(load_fixture: Loader) -> None:
+    succeed = fixture_router(load_fixture)
+    failures = [httpx.Response(503)]
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        return failures.pop() if failures else succeed(request)
+
+    tools, client, requests = make_tools(handler)
+    async with client:
+        failed = await tools.dispatch(search())
+        retried = await tools.dispatch(search())
+        repeat = await tools.dispatch(search())
+
+    assert failed.content == "Error: the job board returned HTTP 503."
+    assert retried.content.startswith('{"total":27,')
+    # Both search slots are used: the repeat is answered before the limit check.
+    assert repeat.content == SEARCH_REPEAT
+    assert len(requests) == 2
+    assert (tools.job_board_calls, tools.job_board_errors) == (2, 1)
 
 
 # 3. get_job_details
@@ -452,6 +523,7 @@ async def test_job_board_counters_skip_calls_that_never_reach_the_ba(
         await tools.dispatch(search(what="P"))  # invalid arguments
         await tools.dispatch(details("12345-1-S"))  # unknown ref
         await tools.dispatch(search())
+        await tools.dispatch(search())  # already searched
         await tools.dispatch(details())
         await tools.dispatch(details())  # already fetched
 
