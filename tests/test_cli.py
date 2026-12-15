@@ -8,6 +8,7 @@ import httpx
 import pytest
 from fakes import (
     FakeModel,
+    cut_off_reply,
     details_call,
     reply,
     report_item,
@@ -150,6 +151,32 @@ def test_json_output(
     assert_no_cv_text(out, err)
 
 
+def test_cut_off_gathering_still_reports(
+    load_fixture: Loader,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    script: list[ChatResult | Exception] = [
+        reply("", search_call()),
+        reply("", details_call(REF1)),
+        cut_off_reply(),
+        report_reply(report_item(REF1, reason="Python and FastAPI match.")),
+    ]
+    patch(monkeypatch, script, ba_router(load_fixture))
+
+    assert cli.main(["--cv", str(SAMPLE_CV), REQUEST]) == 0
+    out, err = capsys.readouterr()
+    assert out.splitlines()[1].startswith("1  strong  Softwareentwickler")
+    events = err.splitlines()
+    # The CLI runs on the real clock, so the duration is not checked here.
+    assert "model call 3 (gather): " in events[4]
+    assert events[4].endswith(
+        "3500 prompt tokens (3000 cached), 512 output -> cut off at the token limit"
+    )
+    assert events[5].endswith("gathering stopped: cut_off")
+    assert "model call 4 (report)" in events[6]
+
+
 def test_model_option_is_passed_on(
     load_fixture: Loader,
     monkeypatch: pytest.MonkeyPatch,
@@ -267,6 +294,16 @@ def test_job_board_outage(
                 reply("no JSON here"),
             ],
             "job-match: error: The model's report is not valid: Invalid JSON",
+        ),
+        (
+            [
+                reply("", search_call()),
+                reply("", details_call(REF1)),
+                reply("Done."),
+                cut_off_reply(),
+            ],
+            "job-match: error: Reply from llama3.2:3b was cut off at the token "
+            "limit (done_reason 'length', num_predict=512, num_ctx=8192)\n",
         ),
     ],
 )
@@ -420,8 +457,20 @@ def test_format_event_lines() -> None:
         cached_prompt_tokens=1200,
         output_tokens=25,
         tool_calls=("get_job_details", "get_job_details"),
+        cut_off=False,
     )
     report_call = model_call.model_copy(update={"purpose": "report", "tool_calls": ()})
+    cut_off = ModelCallEvent(
+        elapsed_s=60.0,
+        step=4,
+        purpose="gather",
+        duration_s=60.0,
+        prompt_tokens=3500,
+        cached_prompt_tokens=3000,
+        output_tokens=512,
+        tool_calls=(),
+        cut_off=True,
+    )
     tool_call = ToolCallEvent(
         elapsed_s=12.5,
         step=2,
@@ -439,6 +488,13 @@ def test_format_event_lines() -> None:
         "(1200 cached), 25 output -> get_job_details, get_job_details"
     )
     assert cli.format_event(report_call).endswith("-> no tool call")
+    assert cli.format_event(cut_off) == (
+        "[  60.0 s] model call 4 (gather): 60.0 s, 3500 prompt tokens "
+        "(3000 cached), 512 output -> cut off at the token limit"
+    )
+    assert cli.format_event(StopEvent(elapsed_s=60.0, reason="cut_off")) == (
+        "[  60.0 s] gathering stopped: cut_off"
+    )
     assert cli.format_event(tool_call) == (
         '[  12.5 s]   get_job_details {"ref": "13645-283946-S"}: error, 80 chars'
     )

@@ -84,6 +84,29 @@ class ChatResult(_Frozen):
     duration_s: float
 
 
+class ReplyCutOffError(Exception):
+    """The reply hit the output token limit before it ended.
+
+    Carries the call's stats, never the reply text: an unfinished reply is of
+    no use, and it may repeat parts of the prompt.
+    """
+
+    def __init__(
+        self,
+        message: str,
+        *,
+        duration_s: float,
+        prompt_tokens: int,
+        cached_prompt_tokens: int,
+        output_tokens: int,
+    ) -> None:
+        super().__init__(message)
+        self.duration_s = duration_s
+        self.prompt_tokens = prompt_tokens
+        self.cached_prompt_tokens = cached_prompt_tokens
+        self.output_tokens = output_tokens
+
+
 class ChatModel(Protocol):
     """Anything that can answer a chat request."""
 
@@ -96,4 +119,5 @@ class ChatModel(Protocol):
         """Send ``messages`` and return the model's reply.
 
         ``response_format`` is a JSON schema the reply content must follow.
+        Raises ``ReplyCutOffError`` when the reply hits the output token limit.
         """

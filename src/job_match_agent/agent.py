@@ -1,7 +1,8 @@
 """The agent loop: gather jobs with tools, then a report checked by code.
 
 1. Gathering: the model calls tools until it replies without a tool call,
-   the call limit is reached, or the time left is only the report reserve.
+   the call limit is reached, the time left is only the report reserve, or a
+   reply is cut off at the token limit.
 2. Report: one call without tools, constrained to a JSON schema with one
    item per fetched job. Skipped when no job details were fetched.
 3. Facts from code: report items survive only for jobs whose details were
@@ -20,6 +21,7 @@ from job_match_agent.chat import (
     ChatResult,
     JsonObject,
     Message,
+    ReplyCutOffError,
     SystemMessage,
     ToolSpec,
     UserMessage,
@@ -30,7 +32,7 @@ from job_match_agent.tools import JobTools, first_city, is_error_result
 # Plain aliases, not ``type`` statements: Pydantic would give a ``type`` alias
 # its own $defs entry, and the report schema must stay flat.
 Fit = Literal["strong", "partial", "weak"]
-StopReason = Literal["model_done", "max_calls", "time_budget"]
+StopReason = Literal["model_done", "max_calls", "time_budget", "cut_off"]
 
 # Report bounds, so the report fits num_predict=512 by design: a full item
 # (5 + 5 skills of 20 characters, a 100-character reason) is about 115 tokens
@@ -81,6 +83,7 @@ class ModelCallEvent(_Frozen):
     cached_prompt_tokens: int
     output_tokens: int
     tool_calls: tuple[str, ...]
+    cut_off: bool  # the reply hit the output token limit; its tool calls are lost
 
 
 class ToolCallEvent(_Frozen):
@@ -205,7 +208,8 @@ def system_prompt(cv_text: str) -> str:
         "'Softwareentwickler' instead of 'software developer'.\n"
         "- Never copy CV text into tool arguments.\n"
         "- Read the details of the most promising jobs before you judge them.\n"
-        "- When you have enough information, reply without a tool call.\n\n"
+        "- When you have enough information, reply with one short sentence and "
+        "no tool call.\n\n"
         f"The job seeker's CV:\n<cv>\n{cv_text}\n</cv>"
     )
 
@@ -242,8 +246,10 @@ async def run_agent(
     """Run one search for ``request`` and return the checked report.
 
     ``OllamaError`` propagates. Tool problems reach the model as tool
-    results. Without fetched job details there is no report call. Raises
-    ``AgentError`` if the report is not valid JSON for the schema.
+    results. A gathering reply cut off at the token limit ends gathering;
+    a cut-off report reply raises ``ReplyCutOffError``. Without fetched job
+    details there is no report call. Raises ``AgentError`` if the report is
+    not valid JSON for the schema.
     """
     start = clock()
     events: list[AgentEvent] = []
@@ -268,7 +274,24 @@ async def run_agent(
         nonlocal model_calls
         model_calls += 1
         called_at = clock()
-        result = await model.chat(tuple(messages), specs, response_format)
+        try:
+            result = await model.chat(tuple(messages), specs, response_format)
+        except ReplyCutOffError as exc:
+            # The trace shows the call before the caller decides what to do.
+            emit(
+                ModelCallEvent(
+                    elapsed_s=elapsed(),
+                    step=model_calls,
+                    purpose=purpose,
+                    duration_s=clock() - called_at,
+                    prompt_tokens=exc.prompt_tokens,
+                    cached_prompt_tokens=exc.cached_prompt_tokens,
+                    output_tokens=exc.output_tokens,
+                    tool_calls=(),
+                    cut_off=True,
+                )
+            )
+            raise
         emit(
             ModelCallEvent(
                 elapsed_s=elapsed(),
@@ -279,6 +302,7 @@ async def run_agent(
                 cached_prompt_tokens=result.cached_prompt_tokens,
                 output_tokens=result.output_tokens,
                 tool_calls=tuple(call.name for call in result.message.tool_calls),
+                cut_off=False,
             )
         )
         return result
@@ -290,10 +314,19 @@ async def run_agent(
         if elapsed() >= limits.time_budget_s - limits.report_reserve_s:
             stop_reason = "time_budget"
             break
-        if step > 1 and limits.tool_reminder:
+        reminded = step > 1 and limits.tool_reminder
+        if reminded:
             # llama3.2 shows the tool list only inside the last user message.
             messages.append(UserMessage(content=TOOL_REMINDER))
-        result = await call_model("gather", specs, None)
+        try:
+            result = await call_model("gather", specs, None)
+        except ReplyCutOffError:
+            # The cut-off reply and its tool calls are lost. Drop the reminder
+            # too: the report call never follows one, as after max_calls.
+            if reminded:
+                messages.pop()
+            stop_reason = "cut_off"
+            break
         messages.append(result.message)
         if not result.message.tool_calls:
             stop_reason = "model_done"

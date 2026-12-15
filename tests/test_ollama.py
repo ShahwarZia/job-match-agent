@@ -9,6 +9,7 @@ from job_match_agent.chat import (
     AssistantMessage,
     JsonObject,
     Message,
+    ReplyCutOffError,
     SystemMessage,
     ToolCall,
     ToolMessage,
@@ -392,19 +393,33 @@ async def test_tool_arguments_as_string_are_rejected(load_fixture: Loader) -> No
             await chat.chat([USER], [SEARCH_JOBS])
 
 
-async def test_done_reason_length(load_fixture: Loader) -> None:
+async def test_done_reason_length_raises_reply_cut_off(load_fixture: Loader) -> None:
     response = load_fixture("ollama/text_answer_llama3.2-3b.json")["response"]
     response["done_reason"] = "length"
+    reply_text = response["message"]["content"]
     chat, _ = make_chat(replay(200, response), num_predict=64)
     async with chat:
-        with pytest.raises(OllamaError) as exc_info:
+        with pytest.raises(ReplyCutOffError) as exc_info:
             await chat.chat([USER])
 
-    assert type(exc_info.value) is OllamaError
-    assert str(exc_info.value) == (
+    error = exc_info.value
+    # Part of the ChatModel contract, not an Ollama failure.
+    assert not isinstance(error, OllamaError)
+    assert str(error) == (
         "Reply from llama3.2:3b was cut off at the token limit "
         "(done_reason 'length', num_predict=64, num_ctx=8192)"
     )
+    # The recorded stats: total_duration 11609530400 ns, 153 prompt tokens
+    # (52 cached), 173 output tokens.
+    assert (
+        error.duration_s,
+        error.prompt_tokens,
+        error.cached_prompt_tokens,
+        error.output_tokens,
+    ) == (11.6095304, 153, 52, 173)
+    assert len(reply_text) > 100
+    assert reply_text not in repr(error.args)
+    assert reply_text not in repr(vars(error))
 
 
 # 4. Construction

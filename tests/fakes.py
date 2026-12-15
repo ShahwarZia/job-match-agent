@@ -11,6 +11,7 @@ from job_match_agent.chat import (
     ChatResult,
     JsonObject,
     Message,
+    ReplyCutOffError,
     ToolCall,
     ToolSpec,
 )
@@ -92,6 +93,18 @@ def reply(content: str = "", *calls: ToolCall, prompt_tokens: int = 100) -> Chat
         cached_prompt_tokens=prompt_tokens // 2,
         output_tokens=20,
         duration_s=10.0,
+    )
+
+
+def cut_off_reply() -> ReplyCutOffError:
+    """A scripted reply that hit num_predict: the model raises this error."""
+    return ReplyCutOffError(
+        "Reply from llama3.2:3b was cut off at the token limit "
+        "(done_reason 'length', num_predict=512, num_ctx=8192)",
+        duration_s=10.0,
+        prompt_tokens=3500,
+        cached_prompt_tokens=3000,
+        output_tokens=512,
     )
 
 

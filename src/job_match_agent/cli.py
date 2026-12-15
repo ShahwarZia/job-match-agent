@@ -27,6 +27,7 @@ from job_match_agent.agent import (
     ToolCallEvent,
     run_agent,
 )
+from job_match_agent.chat import ReplyCutOffError
 from job_match_agent.ollama import ContextOverflowError, OllamaChat, OllamaError
 from job_match_agent.tools import JobTools
 
@@ -65,7 +66,7 @@ def main(argv: Sequence[str] | None = None) -> int:
         return asyncio.run(_run(model, cv_text, args))
     except ContextOverflowError as exc:
         _error(f"{exc}\nShorten the CV or raise OLLAMA_NUM_CTX.")
-    except (OllamaError, AgentError) as exc:
+    except (OllamaError, ReplyCutOffError, AgentError) as exc:
         _error(str(exc))
     return EXIT_RUNTIME
 
@@ -156,7 +157,11 @@ def format_event(event: AgentEvent) -> str:
     """One line per event, for stderr."""
     prefix = f"[{event.elapsed_s:6.1f} s]"
     if isinstance(event, ModelCallEvent):
-        calls = ", ".join(event.tool_calls) or "no tool call"
+        calls = (
+            "cut off at the token limit"
+            if event.cut_off
+            else ", ".join(event.tool_calls) or "no tool call"
+        )
         return (
             f"{prefix} model call {event.step} ({event.purpose}): "
             f"{event.duration_s:.1f} s, {event.prompt_tokens} prompt tokens "

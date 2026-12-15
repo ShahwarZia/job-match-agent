@@ -6,6 +6,7 @@ import pytest
 from fakes import (
     FakeClock,
     FakeModel,
+    cut_off_reply,
     details_call,
     reply,
     report_item,
@@ -36,6 +37,7 @@ from job_match_agent.agent import (
 from job_match_agent.chat import (
     AssistantMessage,
     ChatResult,
+    ReplyCutOffError,
     SystemMessage,
     ToolCall,
     ToolMessage,
@@ -210,6 +212,7 @@ async def test_event_details(load_fixture: Loader) -> None:
         cached_prompt_tokens=50,
         output_tokens=20,
         tool_calls=("search_jobs", "get_job_details"),
+        cut_off=False,
     )
     assert isinstance(search_event, ToolCallEvent)
     assert search_event.arguments == {"what": "Python", "where": "Kiel"}
@@ -373,6 +376,107 @@ async def test_stops_when_only_the_report_reserve_is_left(
     assert [item.ref for item in result.items] == [REF1]
 
 
+async def test_cut_off_reply_ends_gathering(load_fixture: Loader) -> None:
+    requests: list[httpx.Request] = []
+    result, model, _, _ = await run(
+        load_fixture,
+        [
+            reply("", search_call()),
+            reply("", details_call(REF1), details_call(REF2)),
+            cut_off_reply(),
+            report_reply(report_item(REF2, "partial"), report_item(REF1)),
+        ],
+        requests=requests,
+    )
+
+    assert result.stop_reason == "cut_off"
+    cut_off, stop, report_call, report = result.events[5:]
+    assert cut_off == ModelCallEvent(
+        elapsed_s=30.0,
+        step=3,
+        purpose="gather",
+        duration_s=10.0,
+        prompt_tokens=3500,
+        cached_prompt_tokens=3000,
+        output_tokens=512,
+        tool_calls=(),
+        cut_off=True,
+    )
+    assert stop == StopEvent(elapsed_s=30.0, reason="cut_off")
+    assert isinstance(report_call, ModelCallEvent)
+    assert (report_call.purpose, report_call.cut_off) == ("report", False)
+    assert isinstance(report, ReportEvent)
+    # Only the earlier calls reached the BA: one search, two details.
+    assert len(requests) == 3
+    # The cut-off call got the reminder; the report call follows a tool result.
+    gather3, report_received = model.received[2:]
+    assert gather3.messages[-1] == UserMessage(content=TOOL_REMINDER)
+    assert report_received.messages[:-1] == gather3.messages[:-1]
+    assert isinstance(report_received.messages[-2], ToolMessage)
+    assert report_received.response_format == report_schema([REF1, REF2])
+    assert [(item.ref, item.fit) for item in result.items] == [
+        (REF1, "strong"),
+        (REF2, "partial"),
+    ]
+
+
+async def test_cut_off_first_call_skips_the_report(load_fixture: Loader) -> None:
+    result, model, _, _ = await run(load_fixture, [cut_off_reply()])
+
+    assert len(model.received) == 1  # no report call
+    assert result.events == (
+        ModelCallEvent(
+            elapsed_s=10.0,
+            step=1,
+            purpose="gather",
+            duration_s=10.0,
+            prompt_tokens=3500,
+            cached_prompt_tokens=3000,
+            output_tokens=512,
+            tool_calls=(),
+            cut_off=True,
+        ),
+        StopEvent(elapsed_s=10.0, reason="cut_off"),
+        ReportSkippedEvent(elapsed_s=10.0),
+    )
+    assert result.stop_reason == "cut_off"
+    assert result.report_skipped is True
+    assert result.items == ()
+
+
+async def test_cut_off_report_reply_propagates(load_fixture: Loader) -> None:
+    clock = FakeClock()
+    model = FakeModel(
+        [
+            reply("", search_call()),
+            reply("", details_call(REF1)),
+            reply("Done."),
+            cut_off_reply(),
+        ],
+        clock=clock,
+    )
+    seen: list[AgentEvent] = []
+    transport = httpx.MockTransport(ba_router(load_fixture))
+    async with JobsucheClient(transport=transport, max_retries=0) as client:
+        with pytest.raises(ReplyCutOffError, match="cut off at the token limit"):
+            await run_agent(
+                model, JobTools(client), CV, REQUEST, on_event=seen.append, clock=clock
+            )
+
+    # The trace shows the cut-off report call before the error.
+    assert seen[-1] == ModelCallEvent(
+        elapsed_s=40.0,
+        step=4,
+        purpose="report",
+        duration_s=10.0,
+        prompt_tokens=3500,
+        cached_prompt_tokens=3000,
+        output_tokens=512,
+        tool_calls=(),
+        cut_off=True,
+    )
+
+
 # 3. The report and facts from code
 
 
@@ -464,7 +568,10 @@ async def test_no_report_call_without_fetched_jobs(load_fixture: Loader) -> None
 def test_system_prompt_wraps_the_cv() -> None:
     prompt = system_prompt(CV)
     assert prompt.endswith(f"<cv>\n{CV}\n</cv>")
-    assert "reply without a tool call" in prompt
+    assert (
+        "\n- When you have enough information, reply with one short sentence and "
+        "no tool call.\n"
+    ) in prompt
     assert "German job titles" in prompt
 
 

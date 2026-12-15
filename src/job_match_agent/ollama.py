@@ -18,6 +18,7 @@ from job_match_agent.chat import (
     ChatResult,
     JsonObject,
     Message,
+    ReplyCutOffError,
     ToolCall,
     ToolMessage,
     ToolSpec,
@@ -165,7 +166,8 @@ class OllamaChat:
         """Send one non-streaming ``POST /api/chat`` and return the reply.
 
         Raises ``ContextOverflowError`` when the prompt does not fit into
-        ``num_ctx``, and ``OllamaError`` for every other failure.
+        ``num_ctx``, ``ReplyCutOffError`` when the reply hits ``num_predict``,
+        and ``OllamaError`` for every other failure.
         """
         body = self._request_body(messages, tools, response_format)
         request = self._http.build_request("POST", CHAT_PATH, json=body)
@@ -194,10 +196,14 @@ class OllamaChat:
         except ValidationError as exc:
             raise OllamaError(f"Invalid reply from Ollama at {url}: {exc}") from exc
         if reply.done_reason == "length":
-            raise OllamaError(
+            raise ReplyCutOffError(
                 f"Reply from {self._model} was cut off at the token limit "
                 f"(done_reason 'length', num_predict={self._num_predict}, "
-                f"num_ctx={self._num_ctx})"
+                f"num_ctx={self._num_ctx})",
+                duration_s=reply.total_duration / 1e9,
+                prompt_tokens=reply.prompt_eval_count,
+                cached_prompt_tokens=reply.prompt_eval_cached_count,
+                output_tokens=reply.eval_count,
             )
         return ChatResult(
             message=AssistantMessage(
