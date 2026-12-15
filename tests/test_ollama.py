@@ -105,7 +105,10 @@ def body_of(request: httpx.Request) -> Any:  # Any: parsed JSON request body.
 async def test_tool_call_round_trip(
     load_fixture: Loader, name: str, model: str, think: bool | None
 ) -> None:
-    """Same input as the recording gives the recorded request and its tool call."""
+    """Same input as the recording gives the recorded request and its tool call.
+
+    The recordings predate ``presence_penalty: 0``; the client now adds it.
+    """
     fixture = load_fixture(f"ollama/{name}.json")
     chat, requests = make_chat(
         replay(fixture["status"], fixture["response"]),
@@ -117,7 +120,9 @@ async def test_tool_call_round_trip(
         result = await chat.chat([USER], [SEARCH_JOBS])
 
     assert len(requests) == 1
-    assert body_of(requests[0]) == fixture["request"]
+    recorded = fixture["request"]
+    expected = recorded | {"options": recorded["options"] | {"presence_penalty": 0}}
+    assert body_of(requests[0]) == expected
     response = fixture["response"]
     assert result.message == AssistantMessage(content="", tool_calls=(EXPECTED_CALL,))
     assert result.done_reason == "stop"
@@ -170,7 +175,12 @@ async def test_request_maps_every_role_format_and_think(load_fixture: Loader) ->
         "stream": False,
         "truncate": False,
         "shift": False,
-        "options": {"num_ctx": 8192, "num_predict": 512, "temperature": 0.0},
+        "options": {
+            "num_ctx": 8192,
+            "num_predict": 512,
+            "temperature": 0.0,
+            "presence_penalty": 0.0,
+        },
         "format": schema,
         "think": True,
     }
@@ -191,8 +201,29 @@ async def test_request_leaves_out_tools_format_and_think(load_fixture: Loader) -
         "stream": False,
         "truncate": False,
         "shift": False,
-        "options": {"num_ctx": 8192, "num_predict": 512, "temperature": 0.0},
+        "options": {
+            "num_ctx": 8192,
+            "num_predict": 512,
+            "temperature": 0.0,
+            "presence_penalty": 0.0,
+        },
     }
+
+
+@pytest.mark.parametrize(("name", "model", "think"), TOOL_CALL_FIXTURES)
+async def test_every_model_gets_presence_penalty_zero(
+    load_fixture: Loader, name: str, model: str, think: bool | None
+) -> None:
+    """qwen3.5's modelfile sets presence_penalty 1.5; the client overrides it."""
+    chat, requests = make_chat(
+        replay_fixture(load_fixture, name), model=model, think=think
+    )
+    async with chat:
+        await chat.chat([USER], [SEARCH_JOBS])
+
+    options = body_of(requests[0])["options"]
+    assert options["presence_penalty"] == 0
+    assert options["temperature"] == 0
 
 
 # 2. Parsing replies
@@ -417,6 +448,26 @@ async def test_from_env_defaults(
     assert body["model"] == "llama3.2:3b"
     assert body["options"]["num_ctx"] == 8192
     assert "think" not in body
+
+
+async def test_from_env_model_argument_overrides_variable(
+    load_fixture: Loader, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("OLLAMA_MODEL", "qwen3.5:4b")
+    monkeypatch.delenv("OLLAMA_NUM_CTX", raising=False)
+    monkeypatch.delenv("OLLAMA_THINK", raising=False)
+    requests: list[httpx.Request] = []
+    handler = replay_fixture(load_fixture, "tool_call_granite4.1-3b")
+
+    def record(request: httpx.Request) -> httpx.Response:
+        requests.append(request)
+        return handler(request)
+
+    transport = httpx.MockTransport(record)
+    async with OllamaChat.from_env(model="granite4.1:3b", transport=transport) as chat:
+        await chat.chat([USER])
+
+    assert body_of(requests[0])["model"] == "granite4.1:3b"
 
 
 @pytest.mark.parametrize(("raw", "think"), [("true", True), ("false", False)])

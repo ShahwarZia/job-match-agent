@@ -118,16 +118,23 @@ class OllamaChat:
         )
 
     @classmethod
-    def from_env(cls, *, transport: httpx.AsyncBaseTransport | None = None) -> Self:
+    def from_env(
+        cls,
+        *,
+        model: str | None = None,
+        transport: httpx.AsyncBaseTransport | None = None,
+    ) -> Self:
         """Build a client from ``OLLAMA_*`` environment variables.
 
         ``OLLAMA_BASE_URL`` (default ``http://127.0.0.1:11434``),
-        ``OLLAMA_MODEL`` (default ``llama3.2:3b``), ``OLLAMA_NUM_CTX``
-        (default 8192) and ``OLLAMA_THINK`` (``true`` or ``false``; unset
-        leaves ``think`` out of the request).
+        ``OLLAMA_MODEL`` (default ``llama3.2:3b``; ``model`` overrides it),
+        ``OLLAMA_NUM_CTX`` (default 8192) and ``OLLAMA_THINK`` (``true`` or
+        ``false``; unset leaves ``think`` out of the request).
         """
+        if model is None:
+            model = os.environ.get("OLLAMA_MODEL", DEFAULT_MODEL)
         return cls(
-            model=os.environ.get("OLLAMA_MODEL", DEFAULT_MODEL),
+            model=model,
             base_url=os.environ.get("OLLAMA_BASE_URL", DEFAULT_BASE_URL),
             num_ctx=_int_from_env("OLLAMA_NUM_CTX", DEFAULT_NUM_CTX),
             think=_bool_from_env("OLLAMA_THINK"),
@@ -223,6 +230,9 @@ class OllamaChat:
                 "num_ctx": self._num_ctx,
                 "num_predict": self._num_predict,
                 "temperature": self._temperature,
+                # qwen3.5's modelfile sets 1.5. Zero for every model, so all
+                # models decode the same way and comparisons stay fair.
+                "presence_penalty": 0.0,
             },
         }
         if tools:
