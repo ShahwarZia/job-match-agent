@@ -1,0 +1,481 @@
+from collections.abc import Callable, Sequence
+from typing import Any
+
+import httpx
+import pytest
+from fakes import (
+    FakeClock,
+    FakeModel,
+    details_call,
+    reply,
+    report_item,
+    report_reply,
+    search_call,
+)
+from jobsuche_client import JobsucheClient
+from pydantic import ValidationError
+
+from job_match_agent.agent import (
+    DEFAULT_LIMITS,
+    MAX_REASON_CHARS,
+    TOOL_REMINDER,
+    AgentError,
+    AgentEvent,
+    AgentLimits,
+    AgentResult,
+    ModelCallEvent,
+    ReportEvent,
+    StopEvent,
+    ToolCallEvent,
+    report_prompt,
+    report_schema,
+    run_agent,
+    system_prompt,
+)
+from job_match_agent.chat import (
+    AssistantMessage,
+    ChatResult,
+    SystemMessage,
+    ToolMessage,
+    UserMessage,
+)
+from job_match_agent.ollama import ContextOverflowError, OllamaError
+from job_match_agent.tools import JobTools
+
+pytestmark = pytest.mark.anyio
+
+# Any: raw, untyped fixture JSON (see load_fixture in conftest.py).
+Loader = Callable[[str], dict[str, Any]]
+Handler = Callable[[httpx.Request], httpx.Response]
+
+CV = "Alex Muster (fictional), Python developer in Kiel. CV-MARKER-7f3a"
+REQUEST = "Python developer near Kiel"
+# The first four refs of ba/search_v6_arbeit.json. The mock serves
+# ba/details_v4.json (REF1's details) for every details request.
+REF1, REF2, REF3, REF4 = (
+    "13645-283946-S",
+    "10001-1004060594-S",
+    "10001-1004060379-S",
+    "12362-CR047206_6620CS-S",
+)
+REF1_TITLE = "Softwareentwickler / Test Engineer C++ und Python (m/w/d)"
+
+
+def ba_router(load_fixture: Loader) -> Handler:
+    def route(request: httpx.Request) -> httpx.Response:
+        if request.url.path.endswith("/pc/v6/jobs"):
+            return httpx.Response(200, json=load_fixture("ba/search_v6_arbeit.json"))
+        return httpx.Response(200, json=load_fixture("ba/details_v4.json"))
+
+    return route
+
+
+async def run(
+    load_fixture: Loader,
+    script: Sequence[ChatResult | Exception],
+    *,
+    limits: AgentLimits = DEFAULT_LIMITS,
+    clock: FakeClock | None = None,
+) -> tuple[AgentResult, FakeModel, list[AgentEvent], JobTools]:
+    """Run the agent against a scripted model and the recorded BA fixtures."""
+    clock = clock or FakeClock()
+    model = FakeModel(script, clock=clock)
+    seen: list[AgentEvent] = []
+    transport = httpx.MockTransport(ba_router(load_fixture))
+    async with JobsucheClient(transport=transport, max_retries=0) as client:
+        tools = JobTools(client)
+        result = await run_agent(
+            model,
+            tools,
+            CV,
+            REQUEST,
+            limits=limits,
+            on_event=seen.append,
+            clock=clock,
+        )
+    return result, model, seen, tools
+
+
+# 1. A full run
+
+
+async def test_full_run(load_fixture: Loader) -> None:
+    result, model, seen, tools = await run(
+        load_fixture,
+        [
+            reply("", search_call()),
+            reply("", details_call(REF1), details_call(REF2)),
+            reply("I have enough."),
+            report_reply(report_item(REF2, "partial"), report_item(REF1, "strong")),
+        ],
+    )
+
+    assert result.stop_reason == "model_done"
+    assert [event.kind for event in result.events] == [
+        "model_call",
+        "tool_call",
+        "model_call",
+        "tool_call",
+        "tool_call",
+        "model_call",
+        "stop",
+        "model_call",
+        "report",
+    ]
+    assert seen == list(result.events)
+    assert result.duration_s == 40.0
+
+    first, second, third, report = model.received
+    # First call: stable system message with the CV, then the request.
+    assert first.messages == (
+        SystemMessage(content=system_prompt(CV)),
+        UserMessage(content=REQUEST),
+    )
+    assert first.tools == tools.specs()
+    assert first.response_format is None
+    # Tool results are appended, then the reminder before the next call.
+    assert second.messages[2] == AssistantMessage(tool_calls=(search_call(),))
+    search_result = second.messages[3]
+    assert isinstance(search_result, ToolMessage)
+    assert search_result.tool_name == "search_jobs"
+    assert search_result.content.startswith('{"total":27,')
+    assert second.messages[4:] == (UserMessage(content=TOOL_REMINDER),)
+    assert [type(m) for m in third.messages[5:]] == [
+        AssistantMessage,
+        ToolMessage,
+        ToolMessage,
+        UserMessage,
+    ]
+    assert third.messages[-1] == UserMessage(content=TOOL_REMINDER)
+    # Report call: no tools, the schema, no reminder before the report request.
+    assert report.tools == ()
+    assert report.response_format == report_schema(4)
+    assert report.messages[-2] == AssistantMessage(content="I have enough.")
+    assert report.messages[-1] == UserMessage(
+        content=report_prompt(report_schema(4), 4)
+    )
+
+    # Facts from code, best fit first.
+    assert [(item.ref, item.fit) for item in result.items] == [
+        (REF1, "strong"),
+        (REF2, "partial"),
+    ]
+    assert result.items[0].title == REF1_TITLE
+    assert result.items[0].employer == "Cs2 ITEC"
+    assert result.items[0].city == "Kiel"
+
+
+async def test_event_details(load_fixture: Loader) -> None:
+    result, _, _, _ = await run(
+        load_fixture,
+        [
+            reply("", search_call(), details_call("12345-1-S")),
+            reply("Done."),
+            report_reply(),
+        ],
+    )
+
+    call1, search_event, bad_ref, call2, stop, report_call, report = result.events
+    assert call1 == ModelCallEvent(
+        elapsed_s=10.0,
+        step=1,
+        purpose="gather",
+        duration_s=10.0,
+        prompt_tokens=100,
+        cached_prompt_tokens=50,
+        output_tokens=20,
+        tool_calls=("search_jobs", "get_job_details"),
+    )
+    assert isinstance(search_event, ToolCallEvent)
+    assert search_event.arguments == {"what": "Python", "where": "Kiel"}
+    assert search_event.error is False
+    assert search_event.result_chars > 100
+    assert isinstance(bad_ref, ToolCallEvent)
+    assert (bad_ref.step, bad_ref.name, bad_ref.arguments, bad_ref.error) == (
+        1,
+        "get_job_details",
+        {"ref": "12345-1-S"},
+        True,
+    )
+    assert isinstance(call2, ModelCallEvent) and call2.tool_calls == ()
+    assert stop == StopEvent(elapsed_s=20.0, reason="model_done")
+    assert isinstance(report_call, ModelCallEvent)
+    assert (report_call.step, report_call.purpose) == (3, "report")
+    assert report == ReportEvent(elapsed_s=30.0, items_kept=0, refs_dropped=())
+
+
+async def test_reminder_off(load_fixture: Loader) -> None:
+    _, model, _, _ = await run(
+        load_fixture,
+        [reply("", search_call()), reply("Done."), report_reply()],
+        limits=AgentLimits(tool_reminder=False),
+    )
+
+    for received in model.received:
+        assert UserMessage(content=TOOL_REMINDER) not in received.messages
+
+
+# 2. Stop reasons
+
+
+async def test_stops_when_model_replies_without_tool_call(load_fixture: Loader) -> None:
+    result, model, _, _ = await run(
+        load_fixture, [reply("No search needed."), report_reply()]
+    )
+
+    assert result.stop_reason == "model_done"
+    assert [event.kind for event in result.events] == [
+        "model_call",
+        "stop",
+        "model_call",
+        "report",
+    ]
+    assert len(model.received) == 2
+    assert result.items == ()
+
+
+async def test_stops_at_max_model_calls(load_fixture: Loader) -> None:
+    result, model, _, _ = await run(
+        load_fixture,
+        [
+            reply("", search_call()),
+            reply("", details_call(REF1)),
+            report_reply(report_item(REF1)),
+        ],
+        limits=AgentLimits(max_model_calls=3),
+    )
+
+    assert result.stop_reason == "max_calls"
+    assert len(model.received) == 3
+    report = model.received[-1]
+    assert report.tools == ()
+    assert isinstance(report.messages[-2], ToolMessage)  # no reminder before it
+    assert [item.ref for item in result.items] == [REF1]
+
+
+async def test_stops_when_only_the_report_reserve_is_left(
+    load_fixture: Loader,
+) -> None:
+    clock = FakeClock()
+    result, model, _, _ = await run(
+        load_fixture,
+        [
+            reply("", search_call()),
+            reply("", details_call(REF1)),
+            report_reply(report_item(REF1)),
+        ],
+        limits=AgentLimits(time_budget_s=100.0, report_reserve_s=85.0),
+        clock=clock,
+    )
+
+    # 10 s per call: the third gathering call would start at 20 s >= 100 - 85.
+    assert result.stop_reason == "time_budget"
+    assert len(model.received) == 3
+    assert model.received[-1].tools == ()
+    stop = result.events[-3]
+    assert stop == StopEvent(elapsed_s=20.0, reason="time_budget")
+    assert [item.ref for item in result.items] == [REF1]
+
+
+# 3. The report and facts from code
+
+
+def test_report_schema_shape() -> None:
+    skills = {
+        "type": "array",
+        "maxItems": 5,
+        "items": {"type": "string", "maxLength": 20},
+    }
+    assert report_schema(3) == {
+        "type": "object",
+        "properties": {
+            "items": {
+                "type": "array",
+                "maxItems": 3,
+                "items": {
+                    "type": "object",
+                    "properties": {
+                        "ref": {"type": "string"},
+                        "fit": {
+                            "type": "string",
+                            "enum": ["strong", "partial", "weak"],
+                        },
+                        "matched_skills": skills,
+                        "missing_skills": skills,
+                        "reason": {"type": "string", "maxLength": 100},
+                    },
+                    "required": [
+                        "ref",
+                        "fit",
+                        "matched_skills",
+                        "missing_skills",
+                        "reason",
+                    ],
+                },
+            }
+        },
+        "required": ["items"],
+    }
+
+
+def test_report_prompt_states_the_limits() -> None:
+    prompt = report_prompt(report_schema(4), 4)
+    assert '"maxItems":4' in prompt
+    assert "At most 4 items" in prompt
+    assert "at most 5 short entries each" in prompt
+    assert f"one sentence, at most {MAX_REASON_CHARS} characters" in prompt
+
+
+def test_system_prompt_wraps_the_cv() -> None:
+    prompt = system_prompt(CV)
+    assert prompt.endswith(f"<cv>\n{CV}\n</cv>")
+    assert "reply without a tool call" in prompt
+    assert "German job titles" in prompt
+
+
+async def test_unknown_and_repeated_refs_are_dropped(load_fixture: Loader) -> None:
+    result, _, _, _ = await run(
+        load_fixture,
+        [
+            reply("", search_call()),
+            reply("", details_call(REF1)),
+            reply("Done."),
+            report_reply(
+                report_item(REF1),
+                report_item("99999-1-S"),  # invented
+                report_item(REF2),  # found, but details never read
+                report_item(REF1, "weak"),  # repeated
+            ),
+        ],
+    )
+
+    assert [item.ref for item in result.items] == [REF1]
+    assert result.items[0].fit == "strong"
+    assert result.events[-1] == ReportEvent(
+        elapsed_s=40.0, items_kept=1, refs_dropped=("99999-1-S", REF2, REF1)
+    )
+
+
+async def test_long_values_are_cut(load_fixture: Loader) -> None:
+    long_reason = "Strong Python background, " * 10
+    result, _, _, _ = await run(
+        load_fixture,
+        [
+            reply("", search_call()),
+            reply("", details_call(REF1)),
+            reply("Done."),
+            report_reply(
+                report_item(
+                    f"  {REF1} ",
+                    matched=[
+                        "Python",
+                        "A very long skill name here",
+                        "C",
+                        "D",
+                        "E",
+                        "F",
+                    ],
+                    missing=["Rust"] * 7,
+                    reason=long_reason,
+                )
+            ),
+        ],
+    )
+
+    (item,) = result.items
+    assert item.ref == REF1
+    assert item.matched_skills == ("Python", "A very long skill n…", "C", "D", "E")
+    assert item.missing_skills == ("Rust",) * 5
+    assert len(item.reason) == MAX_REASON_CHARS
+    assert item.reason.endswith("…")
+    assert long_reason.startswith(item.reason[:-1])
+
+
+async def test_sorted_by_fit_keeping_model_order(load_fixture: Loader) -> None:
+    result, _, _, _ = await run(
+        load_fixture,
+        [
+            reply("", search_call()),
+            reply("", *(details_call(ref) for ref in (REF1, REF2, REF3, REF4))),
+            reply("Done."),
+            report_reply(
+                report_item(REF1, "weak"),
+                report_item(REF2, "strong"),
+                report_item(REF3, "partial"),
+                report_item(REF4, "strong"),
+            ),
+        ],
+    )
+
+    assert [(item.ref, item.fit) for item in result.items] == [
+        (REF2, "strong"),
+        (REF4, "strong"),
+        (REF3, "partial"),
+        (REF1, "weak"),
+    ]
+
+
+@pytest.mark.parametrize(
+    ("content", "message"),
+    [
+        (
+            "Here is my report: CV-MARKER",
+            "^The model's report is not valid: Invalid JSON",
+        ),
+        (
+            '{"items": [{"ref": "1", "fit": "CV-MARKER", "matched_skills": [], '
+            '"missing_skills": [], "reason": "x"}]}',
+            "^The model's report is not valid: items.0.fit: Input should be "
+            "'strong', 'partial' or 'weak'$",
+        ),
+        ('{"jobs": []}', "^The model's report is not valid: items: Field required$"),
+    ],
+)
+async def test_invalid_report_raises_agent_error(
+    load_fixture: Loader, content: str, message: str
+) -> None:
+    with pytest.raises(AgentError, match=message) as exc_info:
+        await run(load_fixture, [reply("Done."), reply(content)])
+
+    assert "CV-MARKER" not in str(exc_info.value)
+    assert exc_info.value.__cause__ is None
+
+
+# 4. Model errors propagate
+
+
+async def test_ollama_error_in_gathering_propagates(load_fixture: Loader) -> None:
+    with pytest.raises(OllamaError, match="Cannot connect"):
+        await run(load_fixture, [OllamaError("Cannot connect to Ollama")])
+
+
+async def test_context_overflow_in_report_propagates(load_fixture: Loader) -> None:
+    with pytest.raises(ContextOverflowError):
+        await run(load_fixture, [reply("Done."), ContextOverflowError("too long")])
+
+
+# 5. Defaults and limits
+
+
+async def test_defaults_use_the_real_clock(load_fixture: Loader) -> None:
+    model = FakeModel([reply("Done."), report_reply()])
+    transport = httpx.MockTransport(ba_router(load_fixture))
+    async with JobsucheClient(transport=transport, max_retries=0) as client:
+        result = await run_agent(model, JobTools(client), CV, REQUEST)
+
+    assert result.stop_reason == "model_done"
+    assert 0 <= result.duration_s < 5
+
+
+@pytest.mark.parametrize(
+    "kwargs",
+    [
+        {"max_model_calls": 1},
+        {"time_budget_s": 0},
+        {"report_reserve_s": -1},
+        {"time_budget_s": 100, "report_reserve_s": 100},
+    ],
+)
+def test_limits_are_validated(kwargs: dict[str, float]) -> None:
+    with pytest.raises(ValidationError):
+        AgentLimits.model_validate(kwargs)

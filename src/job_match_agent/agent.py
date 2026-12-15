@@ -1,0 +1,358 @@
+"""The agent loop: gather jobs with tools, then a report checked by code.
+
+1. Gathering: the model calls tools until it replies without a tool call,
+   the call limit is reached, or the time left is only the report reserve.
+2. Report: one call without tools, constrained to a JSON schema.
+3. Facts from code: report items survive only for jobs whose details were
+   fetched; title, employer and city come from those details.
+"""
+
+import json
+import time
+from collections.abc import Callable
+from typing import Annotated, Literal, Self
+
+from pydantic import BaseModel, ConfigDict, Field, ValidationError, model_validator
+
+from job_match_agent.chat import (
+    ChatModel,
+    ChatResult,
+    JsonObject,
+    Message,
+    SystemMessage,
+    ToolSpec,
+    UserMessage,
+)
+from job_match_agent.schema import compact_errors, model_schema
+from job_match_agent.tools import JobTools, first_city, is_error_result
+
+# Plain aliases, not ``type`` statements: Pydantic would give a ``type`` alias
+# its own $defs entry, and the report schema must stay flat.
+Fit = Literal["strong", "partial", "weak"]
+StopReason = Literal["model_done", "max_calls", "time_budget"]
+
+# Report bounds, so the report fits num_predict=512 by design: a full item
+# (5 + 5 skills of 20 characters, a 100-character reason) is about 115 tokens
+# of compact JSON, so 4 items are about 460 (estimated, not measured).
+MAX_SKILLS = 5
+MAX_SKILL_CHARS = 20
+MAX_REASON_CHARS = 100
+TOOL_REMINDER = "Call another tool, or reply without a tool call if you have enough."
+_FIT_ORDER: dict[Fit, int] = {"strong": 0, "partial": 1, "weak": 2}
+
+
+class AgentError(Exception):
+    """The model's report could not be used."""
+
+
+class _Frozen(BaseModel):
+    model_config = ConfigDict(frozen=True, extra="forbid")
+
+
+class AgentLimits(_Frozen):
+    """Bounds of one run. The last model call is always the report call."""
+
+    max_model_calls: int = Field(default=6, ge=2)
+    time_budget_s: float = Field(default=600.0, gt=0)
+    report_reserve_s: float = Field(default=120.0, ge=0)
+    tool_reminder: bool = True
+
+    @model_validator(mode="after")
+    def _reserve_fits_budget(self) -> Self:
+        if self.report_reserve_s >= self.time_budget_s:
+            raise ValueError("report_reserve_s must be less than time_budget_s")
+        return self
+
+
+DEFAULT_LIMITS = AgentLimits()
+
+
+# Events. elapsed_s counts from the start of the run.
+
+
+class ModelCallEvent(_Frozen):
+    kind: Literal["model_call"] = "model_call"
+    elapsed_s: float
+    step: int
+    purpose: Literal["gather", "report"]
+    duration_s: float
+    prompt_tokens: int
+    cached_prompt_tokens: int
+    output_tokens: int
+    tool_calls: tuple[str, ...]
+
+
+class ToolCallEvent(_Frozen):
+    kind: Literal["tool_call"] = "tool_call"
+    elapsed_s: float
+    step: int
+    name: str
+    arguments: JsonObject
+    error: bool
+    result_chars: int
+
+
+class StopEvent(_Frozen):
+    kind: Literal["stop"] = "stop"
+    elapsed_s: float
+    reason: StopReason
+
+
+class ReportEvent(_Frozen):
+    kind: Literal["report"] = "report"
+    elapsed_s: float
+    items_kept: int
+    refs_dropped: tuple[str, ...]
+
+
+AgentEvent = Annotated[
+    ModelCallEvent | ToolCallEvent | StopEvent | ReportEvent,
+    Field(discriminator="kind"),
+]
+
+
+# The report as the model writes it. No docstring: Pydantic would put it into
+# the schema the model reads. Its length limits are in the schema only
+# (json_schema_extra); longer values are cut in code, not rejected.
+class DraftItem(BaseModel):
+    model_config = ConfigDict(str_strip_whitespace=True, extra="ignore")
+
+    ref: str
+    fit: Fit
+    matched_skills: list[str] = Field(
+        json_schema_extra={
+            "maxItems": MAX_SKILLS,
+            "items": {"type": "string", "maxLength": MAX_SKILL_CHARS},
+        }
+    )
+    missing_skills: list[str] = Field(
+        json_schema_extra={
+            "maxItems": MAX_SKILLS,
+            "items": {"type": "string", "maxLength": MAX_SKILL_CHARS},
+        }
+    )
+    reason: str = Field(json_schema_extra={"maxLength": MAX_REASON_CHARS})
+
+
+class ReportDraft(BaseModel):
+    model_config = ConfigDict(extra="ignore")
+
+    items: list[DraftItem]
+
+
+class ReportItem(_Frozen):
+    """One ranked job. Title, employer and city come from the BA, not the model."""
+
+    ref: str
+    fit: Fit
+    title: str
+    employer: str
+    city: str | None
+    matched_skills: tuple[str, ...]
+    missing_skills: tuple[str, ...]
+    reason: str
+
+
+class AgentResult(_Frozen):
+    items: tuple[ReportItem, ...]
+    events: tuple[AgentEvent, ...]
+    stop_reason: StopReason
+    duration_s: float
+
+
+def report_schema(max_items: int) -> JsonObject:
+    """The ``ReportDraft`` schema with at most ``max_items`` items."""
+    return {
+        "type": "object",
+        "properties": {
+            "items": {
+                "type": "array",
+                "items": model_schema(DraftItem),
+                "maxItems": max_items,
+            }
+        },
+        "required": ["items"],
+    }
+
+
+def system_prompt(cv_text: str) -> str:
+    """Instructions and the CV. Identical in every call, so Ollama caches it."""
+    return (
+        "You help a job seeker find suitable jobs on the job board of the German "
+        "Bundesagentur für Arbeit. You work in a loop: call search_jobs and "
+        "get_job_details as often as useful, and every tool result comes back "
+        "to you. The tools have limits per run and tell you when one is reached.\n"
+        "- Search with short terms. German job titles often find more, e.g. "
+        "'Softwareentwickler' instead of 'software developer'.\n"
+        "- Never copy CV text into tool arguments.\n"
+        "- Read the details of the most promising jobs before you judge them.\n"
+        "- When you have enough information, reply without a tool call.\n\n"
+        f"The job seeker's CV:\n<cv>\n{cv_text}\n</cv>"
+    )
+
+
+def report_prompt(schema: JsonObject, max_items: int) -> str:
+    """The request for the report, with the schema the reply must follow."""
+    schema_json = json.dumps(schema, ensure_ascii=False, separators=(",", ":"))
+    return (
+        "Write the report now. Reply only with JSON that follows this schema:\n"
+        f"{schema_json}\n"
+        f"- At most {max_items} items: one per job whose details you read with "
+        "get_job_details, identified by its ref.\n"
+        "- fit: strong, partial or weak, judged against the CV. Best fit first.\n"
+        f"- matched_skills and missing_skills: at most {MAX_SKILLS} short "
+        "entries each.\n"
+        f"- reason: one sentence, at most {MAX_REASON_CHARS} characters."
+    )
+
+
+def _ignore(event: AgentEvent) -> None:
+    """Default ``on_event``: drop the event."""
+
+
+async def run_agent(
+    model: ChatModel,
+    tools: JobTools,
+    cv_text: str,
+    request: str,
+    *,
+    limits: AgentLimits = DEFAULT_LIMITS,
+    on_event: Callable[[AgentEvent], None] = _ignore,
+    clock: Callable[[], float] = time.monotonic,
+) -> AgentResult:
+    """Run one search for ``request`` and return the checked report.
+
+    ``OllamaError`` propagates. Tool problems reach the model as tool
+    results. Raises ``AgentError`` if the report is not valid JSON for the
+    schema.
+    """
+    start = clock()
+    events: list[AgentEvent] = []
+    messages: list[Message] = [
+        SystemMessage(content=system_prompt(cv_text)),
+        UserMessage(content=request),
+    ]
+    model_calls = 0
+
+    def elapsed() -> float:
+        return clock() - start
+
+    def emit(event: AgentEvent) -> None:
+        events.append(event)
+        on_event(event)
+
+    async def call_model(
+        purpose: Literal["gather", "report"],
+        specs: tuple[ToolSpec, ...],
+        response_format: JsonObject | None,
+    ) -> ChatResult:
+        nonlocal model_calls
+        model_calls += 1
+        called_at = clock()
+        result = await model.chat(tuple(messages), specs, response_format)
+        emit(
+            ModelCallEvent(
+                elapsed_s=elapsed(),
+                step=model_calls,
+                purpose=purpose,
+                duration_s=clock() - called_at,
+                prompt_tokens=result.prompt_tokens,
+                cached_prompt_tokens=result.cached_prompt_tokens,
+                output_tokens=result.output_tokens,
+                tool_calls=tuple(call.name for call in result.message.tool_calls),
+            )
+        )
+        return result
+
+    # 1. Gathering: at most max_model_calls - 1 calls, the last one is the report.
+    specs = tools.specs()
+    stop_reason: StopReason = "max_calls"
+    for step in range(1, limits.max_model_calls):
+        if elapsed() >= limits.time_budget_s - limits.report_reserve_s:
+            stop_reason = "time_budget"
+            break
+        if step > 1 and limits.tool_reminder:
+            # llama3.2 shows the tool list only inside the last user message.
+            messages.append(UserMessage(content=TOOL_REMINDER))
+        result = await call_model("gather", specs, None)
+        messages.append(result.message)
+        if not result.message.tool_calls:
+            stop_reason = "model_done"
+            break
+        for call in result.message.tool_calls:
+            tool_message = await tools.dispatch(call)
+            messages.append(tool_message)
+            emit(
+                ToolCallEvent(
+                    elapsed_s=elapsed(),
+                    step=step,
+                    name=call.name,
+                    arguments=call.arguments,
+                    error=is_error_result(tool_message.content),
+                    result_chars=len(tool_message.content),
+                )
+            )
+    emit(StopEvent(elapsed_s=elapsed(), reason=stop_reason))
+
+    # 2. Report: no tools, constrained to the schema.
+    schema = report_schema(tools.max_details)
+    messages.append(UserMessage(content=report_prompt(schema, tools.max_details)))
+    result = await call_model("report", (), schema)
+    try:
+        draft = ReportDraft.model_validate_json(result.message.content)
+    except ValidationError as exc:
+        raise AgentError(
+            f"The model's report is not valid: {compact_errors(exc)}"
+        ) from None
+
+    # 3. Facts from code.
+    items, dropped = _check_facts(draft, tools)
+    emit(ReportEvent(elapsed_s=elapsed(), items_kept=len(items), refs_dropped=dropped))
+    return AgentResult(
+        items=items,
+        events=tuple(events),
+        stop_reason=stop_reason,
+        duration_s=elapsed(),
+    )
+
+
+def _check_facts(
+    draft: ReportDraft, tools: JobTools
+) -> tuple[tuple[ReportItem, ...], tuple[str, ...]]:
+    """Keep items for fetched jobs, add facts from the BA, sort by fit.
+
+    Unknown and repeated refs are dropped. Each kept ref is a distinct key of
+    ``tools.details``, so at most ``max_details`` items survive.
+    """
+    kept: list[ReportItem] = []
+    dropped: list[str] = []
+    for item in draft.items:
+        details = tools.details.get(item.ref)
+        if details is None or any(k.ref == item.ref for k in kept):
+            dropped.append(item.ref)
+            continue
+        kept.append(
+            ReportItem(
+                ref=item.ref,
+                fit=item.fit,
+                title=details.title,
+                employer=details.employer,
+                city=first_city(details),
+                matched_skills=_cut_skills(item.matched_skills),
+                missing_skills=_cut_skills(item.missing_skills),
+                reason=_cut(item.reason, MAX_REASON_CHARS),
+            )
+        )
+    kept.sort(key=lambda item: _FIT_ORDER[item.fit])  # stable: model order per fit
+    return tuple(kept), tuple(dropped)
+
+
+def _cut_skills(skills: list[str]) -> tuple[str, ...]:
+    return tuple(_cut(skill, MAX_SKILL_CHARS) for skill in skills[:MAX_SKILLS])
+
+
+def _cut(text: str, limit: int) -> str:
+    """``text`` shortened to ``limit`` characters, marked with an ellipsis."""
+    if len(text) <= limit:
+        return text
+    return text[: limit - 1].rstrip() + "…"
