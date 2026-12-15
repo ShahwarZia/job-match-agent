@@ -1,0 +1,77 @@
+{
+  "ollama_version": "0.40.22",
+  "request": {
+    "model": "llama3.2:3b",
+    "messages": [
+      {
+        "role": "user",
+        "content": "Find Python developer jobs in Kiel"
+      }
+    ],
+    "tools": [
+      {
+        "type": "function",
+        "function": {
+          "name": "search_jobs",
+          "description": "Search the Bundesagentur für Arbeit job board.",
+          "parameters": {
+            "type": "object",
+            "properties": {
+              "what": {
+                "type": "string",
+                "description": "Job title or keywords, e.g. 'data analyst'."
+              },
+              "where": {
+                "type": "string",
+                "description": "City or region, e.g. 'Hamburg'."
+              }
+            },
+            "required": [
+              "what",
+              "where"
+            ]
+          }
+        }
+      }
+    ],
+    "stream": false,
+    "truncate": false,
+    "shift": false,
+    "options": {
+      "num_ctx": 8192,
+      "temperature": 0,
+      "num_predict": 256
+    }
+  },
+  "status": 200,
+  "response": {
+    "model": "llama3.2:3b",
+    "created_at": "2026-12-15T13:23:44.6143751Z",
+    "message": {
+      "role": "assistant",
+      "content": "",
+      "tool_calls": [
+        {
+          "id": "call_t1jdnp9k",
+          "function": {
+            "index": 0,
+            "name": "search_jobs",
+            "arguments": {
+              "what": "Python developer",
+              "where": "Kiel"
+            }
+          }
+        }
+      ]
+    },
+    "done": true,
+    "done_reason": "stop",
+    "total_duration": 10165367500,
+    "load_duration": 6478980000,
+    "prompt_eval_count": 198,
+    "prompt_eval_cached_count": 0,
+    "prompt_eval_duration": 2647462000,
+    "eval_count": 19,
+    "eval_duration": 1021815000
+  }
+}
