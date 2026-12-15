@@ -247,7 +247,9 @@ name = "job-match-agent"
 version = "0.1.0"
 source = { editable = "." }
 dependencies = [
+    { name = "httpx" },
     { name = "jobsuche-client" },
+    { name = "pydantic" },
 ]
 
 [package.dev-dependencies]
@@ -259,7 +261,11 @@ dev = [
 ]
 
 [package.metadata]
-requires-dist = [{ name = "jobsuche-client", git = "https://github.com/ShahwarZia/jobsuche-client?tag=v0.1.0" }]
+requires-dist = [
+    { name = "httpx", specifier = ">=0.29.0" },
+    { name = "jobsuche-client", git = "https://github.com/ShahwarZia/jobsuche-client?tag=v0.1.0" },
+    { name = "pydantic", specifier = ">=2.14.4" },
+]
 
 [package.metadata.requires-dev]
 dev = [
