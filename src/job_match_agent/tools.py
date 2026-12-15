@@ -11,11 +11,22 @@ from collections.abc import Mapping
 from jobsuche_client import JobBase, JobDetails, JobsucheClient, JobsucheError
 from pydantic import BaseModel, ConfigDict, Field, JsonValue, ValidationError
 
-from job_match_agent.chat import JsonObject, ToolCall, ToolMessage, ToolSpec
+from job_match_agent.chat import ToolCall, ToolMessage, ToolSpec
+from job_match_agent.schema import compact_errors, model_schema
 
 SEARCH_JOBS = "search_jobs"
 GET_JOB_DETAILS = "get_job_details"
 MAX_PAGE_SIZE = 500  # JobsucheClient.search accepts size 1 to 500
+ERROR_PREFIX = "Error: "
+
+
+def is_error_result(content: str) -> bool:
+    """True if a tool result reports an error, also after a ``Note:`` line.
+
+    Results are compact JSON or one-line texts, so a real newline only ever
+    follows the ``Note:`` line.
+    """
+    return content.startswith(ERROR_PREFIX) or f"\n{ERROR_PREFIX}" in content
 
 
 class _Args(BaseModel):
@@ -102,8 +113,25 @@ class JobTools:
         self._max_description_chars = max_description_chars
         self._searches = 0
         self._detail_fetches = 0
+        self._job_board_calls = 0
+        self._job_board_errors = 0
         self._seen: dict[str, None] = {}  # ordered set of refs, first seen first
         self._details: dict[str, JobDetails] = {}
+
+    @property
+    def max_details(self) -> int:
+        """Most ``get_job_details`` calls that reach the BA in one run."""
+        return self._max_details
+
+    @property
+    def job_board_calls(self) -> int:
+        """Calls to the BA API in this run, failed ones included."""
+        return self._job_board_calls
+
+    @property
+    def job_board_errors(self) -> int:
+        """Calls to the BA API in this run that raised ``JobsucheError``."""
+        return self._job_board_errors
 
     @property
     def seen_refs(self) -> tuple[str, ...]:
@@ -125,7 +153,7 @@ class JobTools:
                     f"(Germany). Returns at most {self._max_results} jobs as JSON: "
                     "{total, jobs: [{ref, title, employer, city}]}."
                 ),
-                parameters=_schema_without_titles(SearchJobsArgs.model_json_schema()),
+                parameters=model_schema(SearchJobsArgs),
             ),
             ToolSpec(
                 name=GET_JOB_DETAILS,
@@ -135,7 +163,7 @@ class JobTools:
                     "truncated}. The description is cut to "
                     f"{self._max_description_chars} characters."
                 ),
-                parameters=_schema_without_titles(JobDetailsArgs.model_json_schema()),
+                parameters=model_schema(JobDetailsArgs),
             ),
         )
 
@@ -167,6 +195,7 @@ class JobTools:
         except _InvalidArguments as exc:
             body = str(exc)
         except JobsucheError as exc:
+            self._job_board_errors += 1
             body = _job_board_error(exc)
         return note + body
 
@@ -178,6 +207,7 @@ class JobTools:
             )
         # Counted before the call: a failing API must not earn extra attempts.
         self._searches += 1
+        self._job_board_calls += 1
         result = await self._client.search(
             args.what, args.where, radius_km=args.radius_km, size=self._max_results
         )
@@ -192,7 +222,7 @@ class JobTools:
                         "ref": job.reference_number,
                         "title": job.title,
                         "employer": job.employer,
-                        "city": _city(job),
+                        "city": first_city(job),
                     }
                     for job in jobs
                 ],
@@ -220,6 +250,7 @@ class JobTools:
             )
         # Counted before the call: a failing API must not earn extra attempts.
         self._detail_fetches += 1
+        self._job_board_calls += 1
         details = await self._client.details(ref)
         self._details[ref] = details
         description = details.description or ""
@@ -228,7 +259,7 @@ class JobTools:
                 "ref": ref,
                 "title": details.title,
                 "employer": details.employer,
-                "city": _city(details),
+                "city": first_city(details),
                 "description": description[: self._max_description_chars],
                 "truncated": len(description) > self._max_description_chars,
             }
@@ -240,12 +271,8 @@ def _parse[A: _Args](model: type[A], call: ToolCall) -> A:
     try:
         return model.model_validate(call.arguments)
     except ValidationError as exc:
-        problems = "; ".join(
-            f"{'.'.join(str(part) for part in error['loc'])}: {error['msg']}"
-            for error in exc.errors(include_url=False)
-        )
         raise _InvalidArguments(
-            f"Error: invalid arguments for {call.name}: {problems}"
+            f"Error: invalid arguments for {call.name}: {compact_errors(exc)}"
         ) from None
 
 
@@ -256,7 +283,7 @@ def _job_board_error(exc: JobsucheError) -> str:
     return f"Error: the job board returned HTTP {exc.status_code}."
 
 
-def _city(job: JobBase) -> str | None:
+def first_city(job: JobBase) -> str | None:
     """The first city among the job's locations, if any."""
     for location in job.locations:
         if location.address is not None and location.address.city:
@@ -267,26 +294,3 @@ def _city(job: JobBase) -> str | None:
 def _to_json(value: JsonValue) -> str:
     """Compact JSON with umlauts kept as they are: fewer prompt tokens."""
     return json.dumps(value, ensure_ascii=False, separators=(",", ":"))
-
-
-def _schema_without_titles(schema: JsonObject) -> JsonObject:
-    """Drop the ``title`` keys Pydantic adds; they only cost prompt tokens.
-
-    Keys inside ``properties`` are field names, so a field called ``title``
-    is kept.
-    """
-    out: JsonObject = {}
-    for key, value in schema.items():
-        if key == "properties" and isinstance(value, dict):
-            out[key] = {name: _without_titles(sub) for name, sub in value.items()}
-        elif key != "title":
-            out[key] = _without_titles(value)
-    return out
-
-
-def _without_titles(value: JsonValue) -> JsonValue:
-    if isinstance(value, dict):
-        return _schema_without_titles(value)
-    if isinstance(value, list):
-        return [_without_titles(item) for item in value]
-    return value

@@ -12,7 +12,7 @@ from job_match_agent.tools import (
     JobDetailsArgs,
     JobTools,
     SearchJobsArgs,
-    _schema_without_titles,
+    is_error_result,
 )
 
 pytestmark = pytest.mark.anyio
@@ -128,20 +128,6 @@ async def test_specs_shape() -> None:
         assert '"title"' not in json.dumps(spec.parameters)
     for model in (SearchJobsArgs, JobDetailsArgs):
         assert all(field.description for field in model.model_fields.values())
-
-
-def test_schema_without_titles_keeps_a_field_named_title() -> None:
-    schema: JsonObject = {
-        "title": "Model",
-        "type": "object",
-        "properties": {"title": {"title": "Title", "type": "string"}},
-        "required": ["title"],
-    }
-    assert _schema_without_titles(schema) == {
-        "type": "object",
-        "properties": {"title": {"type": "string"}},
-        "required": ["title"],
-    }
 
 
 # 2. search_jobs
@@ -454,6 +440,38 @@ async def test_failed_calls_count_toward_the_limits(load_fixture: Loader) -> Non
     assert search_again.content.startswith("Error: search limit reached (1 per run).")
     assert len(requests) == 2
     assert tools.details == {}
+    assert (tools.job_board_calls, tools.job_board_errors) == (2, 1)
+
+
+async def test_job_board_counters_skip_calls_that_never_reach_the_ba(
+    load_fixture: Loader,
+) -> None:
+    tools, client, requests = make_tools(fixture_router(load_fixture))
+    async with client:
+        assert (tools.job_board_calls, tools.job_board_errors) == (0, 0)
+        await tools.dispatch(search(what="P"))  # invalid arguments
+        await tools.dispatch(details("12345-1-S"))  # unknown ref
+        await tools.dispatch(search())
+        await tools.dispatch(details())
+        await tools.dispatch(details())  # already fetched
+
+    assert len(requests) == 2
+    assert (tools.job_board_calls, tools.job_board_errors) == (2, 0)
+
+
+@pytest.mark.parametrize(
+    ("content", "expected"),
+    [
+        ('{"total":0,"jobs":[]}', False),
+        ("Note: the details of 1-S were already returned earlier.", False),
+        ("Note: ignored unknown arguments: page.\n{}", False),
+        ("Error: unknown tool 'x'.", True),
+        ("Note: ignored unknown arguments: query.\nError: invalid arguments", True),
+        ('{"description":"Error: not at the start"}', False),
+    ],
+)
+def test_is_error_result(content: str, expected: bool) -> None:
+    assert is_error_result(content) is expected
 
 
 # 5. Unexpected problems propagate
@@ -496,3 +514,9 @@ async def test_constructor_rejects_invalid_limits(
     async with JobsucheClient() as client:
         with pytest.raises(ValueError, match=match):
             JobTools(client, **kwargs)
+
+
+async def test_max_details_is_exposed() -> None:
+    async with JobsucheClient() as client:
+        assert JobTools(client).max_details == 4
+        assert JobTools(client, max_details=2).max_details == 2
