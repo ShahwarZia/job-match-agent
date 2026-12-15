@@ -1,0 +1,38 @@
+[project]
+name = "job-match-agent"
+version = "0.1.0"
+description = "Local job-match agent that ranks BA Jobsuche listings against a CV using an Ollama model"
+readme = "README.md"
+license = "MIT"
+authors = [
+    { name = "Shahwar Zia", email = "66971502+ShahwarZia@users.noreply.github.com" }
+]
+requires-python = ">=3.14"
+dependencies = [
+    "jobsuche-client",
+]
+
+[build-system]
+requires = ["uv_build>=0.13.10,<0.14.0"]
+build-backend = "uv_build"
+
+[tool.uv.sources]
+jobsuche-client = { git = "https://github.com/ShahwarZia/jobsuche-client", tag = "v0.1.0" }
+
+[dependency-groups]
+dev = [
+    "mypy>=2.4.1",
+    "pytest>=9.2.0",
+    "pytest-cov>=7.1.0",
+    "ruff>=0.17.7",
+]
+
+[tool.ruff.lint]
+select = ["E", "F", "I", "UP", "B"]
+
+[tool.mypy]
+strict = true
+
+[tool.pytest]
+testpaths = ["tests"]
+strict = true
