@@ -17,6 +17,7 @@ from job_match_agent.schema import compact_errors, model_schema
 SEARCH_JOBS = "search_jobs"
 GET_JOB_DETAILS = "get_job_details"
 MAX_PAGE_SIZE = 500  # JobsucheClient.search accepts size 1 to 500
+MAX_HINT_REFS = 5  # refs named in a next-steps hint; each costs prompt tokens
 ERROR_PREFIX = "Error: "
 
 
@@ -117,6 +118,7 @@ class JobTools:
         self._job_board_errors = 0
         self._seen: dict[str, None] = {}  # ordered set of refs, first seen first
         self._details: dict[str, JobDetails] = {}
+        self._requested: set[str] = set()  # refs whose details call was counted
         self._searched: set[tuple[str, str, int]] = set()  # successful searches
 
     @property
@@ -205,12 +207,12 @@ class JobTools:
         if key in self._searched:
             return (
                 "Note: the results of this search were already returned earlier "
-                "in this conversation."
+                f"in this conversation. {self._next_steps()}"
             )
         if self._searches >= self._max_searches:
             return (
                 f"Error: search limit reached ({self._max_searches} per run). "
-                "Work with the jobs already found."
+                f"{self._next_steps()}"
             )
         # Counted before the call: a failing API must not earn extra attempts.
         self._searches += 1
@@ -250,16 +252,17 @@ class JobTools:
         if ref in self._details:
             return (
                 f"Note: the details of {ref} were already returned earlier "
-                "in this conversation."
+                f"in this conversation. {self._next_steps()}"
             )
         if self._detail_fetches >= self._max_details:
             return (
                 f"Error: details limit reached ({self._max_details} per run). "
-                "Work with the details already returned."
+                f"{self._next_steps()}"
             )
         # Counted before the call: a failing API must not earn extra attempts.
         self._detail_fetches += 1
         self._job_board_calls += 1
+        self._requested.add(ref)
         details = await self._client.details(ref)
         self._details[ref] = details
         description = details.description or ""
@@ -272,6 +275,34 @@ class JobTools:
                 "description": description[: self._max_description_chars],
                 "truncated": len(description) > self._max_description_chars,
             }
+        )
+
+    def _next_steps(self) -> str:
+        """The calls still possible, for a result that brings no new data.
+
+        A new search is offered only while details can still be fetched: its
+        refs would be useless otherwise.
+        """
+        details_left = self._detail_fetches < self._max_details
+        refs = (
+            [ref for ref in self._seen if ref not in self._requested][:MAX_HINT_REFS]
+            if details_left
+            else []
+        )
+        steps: list[str] = []
+        listed = ""
+        if refs:
+            listed = f"Refs not fetched yet: {', '.join(refs)}. "
+            steps.append("call get_job_details with one of them")
+        if details_left and self._searches < self._max_searches:
+            steps.append("search with other words")
+        if not steps:
+            return (
+                "Nothing more can be fetched in this run, so reply without a tool call."
+            )
+        return (
+            f"{listed}Next: {', '.join(steps)}, "
+            "or reply without a tool call if you have enough."
         )
 
 
