@@ -77,7 +77,10 @@ def parse_args(argv: Sequence[str] | None) -> Args:
         "--cv",
         required=True,
         type=Path,
-        help=f"CV as .md or .txt, at most {MAX_CV_CHARS:,} characters",
+        help=(
+            f"CV as .md, .txt, .pdf or .docx, at most {MAX_CV_CHARS:,} "
+            "characters of text"
+        ),
     )
     parser.add_argument(
         "--model", help="Ollama model (default: OLLAMA_MODEL or llama3.2:3b)"

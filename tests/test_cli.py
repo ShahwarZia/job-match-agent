@@ -26,7 +26,7 @@ from job_match_agent.agent import (
     StopEvent,
     ToolCallEvent,
 )
-from job_match_agent.chat import ChatResult
+from job_match_agent.chat import ChatResult, SystemMessage
 from job_match_agent.ollama import ContextOverflowError, OllamaChat, OllamaError
 
 # Any: raw, untyped fixture JSON (see load_fixture in conftest.py).
@@ -34,7 +34,9 @@ Loader = Callable[[str], dict[str, Any]]
 Handler = Callable[[httpx.Request], httpx.Response]
 
 SAMPLE_CV = Path(__file__).parent.parent / "samples" / "cv_sample.md"
-CV_LINES = ("Musterwerk Software GmbH", "alex.muster@example.org")  # never printed
+CV_FIXTURES = Path(__file__).parent / "fixtures" / "cv"
+# In the sample and in every CV fixture; never printed.
+CV_LINES = ("Musterwerk Software GmbH", "alex.muster@example.org")
 REQUEST = "Python developer near Kiel"
 REF1 = "13645-283946-S"
 ENV_VARS = ("OLLAMA_BASE_URL", "OLLAMA_MODEL", "OLLAMA_NUM_CTX", "OLLAMA_THINK")
@@ -148,6 +150,25 @@ def test_json_output(
         "report",
     ]
     assert "report: 1 jobs kept" in err
+    assert_no_cv_text(out, err)
+
+
+@pytest.mark.parametrize("name", ["two_columns.pdf", "two_columns.docx"])
+def test_pdf_and_docx_cvs(
+    load_fixture: Loader,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+    name: str,
+) -> None:
+    patched = patch(monkeypatch, good_script(), ba_router(load_fixture))
+
+    assert cli.main(["--cv", str(CV_FIXTURES / name), REQUEST]) == 0
+    out, err = capsys.readouterr()
+    assert patched.model is not None
+    system = patched.model.received[0].messages[0]
+    assert isinstance(system, SystemMessage)
+    assert "Musterstraße 12" in system.content
+    assert "Software Developer, Musterwerk Software GmbH, Kiel" in system.content
     assert_no_cv_text(out, err)
 
 
@@ -334,6 +355,17 @@ def test_missing_cv_option(capsys: pytest.CaptureFixture[str]) -> None:
     assert "the following arguments are required: --cv" in capsys.readouterr().err
 
 
+def test_help_names_the_cv_formats(capsys: pytest.CaptureFixture[str]) -> None:
+    with pytest.raises(SystemExit) as exc_info:
+        cli.main(["--help"])
+    assert exc_info.value.code == 0
+    # argparse wraps the help text; compare it with single spaces.
+    help_text = " ".join(capsys.readouterr().out.split())
+    assert "CV as .md, .txt, .pdf or .docx, at most 8,000 characters of text" in (
+        help_text
+    )
+
+
 def test_empty_request(capsys: pytest.CaptureFixture[str]) -> None:
     with pytest.raises(SystemExit) as exc_info:
         cli.main(["--cv", str(SAMPLE_CV), "  "])
@@ -344,8 +376,13 @@ def test_empty_request(capsys: pytest.CaptureFixture[str]) -> None:
 @pytest.mark.parametrize(
     ("name", "data", "problem"),
     [
-        ("cv.pdf", b"%PDF SECRET", "only .md and .txt CVs are supported for now"),
+        ("cv.doc", b"SECRET", "only .md, .txt, .pdf and .docx CVs are supported"),
         ("cv.txt", b"\xff\xfeSECRET", "not UTF-8 text"),
+        (
+            "cv.pdf",
+            (CV_FIXTURES / "password.pdf").read_bytes(),
+            "the PDF is password-protected; export it without a password",
+        ),
     ],
 )
 def test_cv_errors_exit_with_2(
