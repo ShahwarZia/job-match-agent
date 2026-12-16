@@ -1,0 +1,59 @@
+{
+  "version": 1,
+  "search_terms": [
+    "Softwareentwickler",
+    "Python-Entwickler",
+    "Backend-Entwickler",
+    "Software Developer",
+    "Python Developer"
+  ],
+  "city": "Kiel",
+  "radius_km": 25,
+  "skills": [
+    "Python",
+    "TypeScript",
+    "JavaScript",
+    "SQL",
+    "FastAPI",
+    "Django",
+    "Flask",
+    "Celery",
+    "REST",
+    "OpenAPI",
+    "React",
+    "PostgreSQL",
+    "Redis",
+    "pandas",
+    "Docker"
+  ],
+  "roles": [
+    {
+      "title": "Software Developer",
+      "start_year": 2022,
+      "end_year": null
+    },
+    {
+      "title": "Junior Developer",
+      "start_year": 2020,
+      "end_year": 2022
+    },
+    {
+      "title": "Working Student, Software Development",
+      "start_year": 2018,
+      "end_year": 2020
+    }
+  ],
+  "education": [
+    "B.Sc. Computer Science"
+  ],
+  "languages": [
+    {
+      "language": "German",
+      "level": "B2"
+    },
+    {
+      "language": "English",
+      "level": "C1"
+    }
+  ]
+}
