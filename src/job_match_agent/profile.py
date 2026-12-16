@@ -267,17 +267,25 @@ def extraction_prompt(schema: JsonObject, bounds: Bounds = DRAFT_BOUNDS) -> str:
         f"{schema_json}\n"
         f"- search_terms: up to {bounds.search_terms} job titles for the search, "
         "German titles first, then English titles that job ads in Germany also "
-        "use.\n"
+        "use. Job titles only: never employer, project or product names.\n"
         "- city: the city the job seeker lives in or wants to work in, as in the "
         "CV; null if the CV names none.\n"
         f"- skills: up to {bounds.skills} skills, technologies and methods, as "
         "in the CV.\n"
-        f"- roles: up to {bounds.roles} jobs: the title as in the CV, without the "
-        "employer; start_year and end_year as four-digit years; end_year null if "
-        "the job is ongoing.\n"
-        f"- education: up to {bounds.education} degrees, as in the CV.\n"
-        f"- languages: up to {bounds.languages} spoken languages, with the level "
-        "as written in the CV; level null if the CV gives none."
+        f"- roles: up to {bounds.roles} employments, each with its job title "
+        "exactly as written in the CV, in the CV's language, without the "
+        "employer; start_year and end_year are the years of that employment, as "
+        "four-digit years; end_year null if it is ongoing. Projects within a job "
+        "are not roles.\n"
+        f"- education: up to {bounds.education} degrees, as in the CV: every "
+        "degree in the CV, not only the highest.\n"
+        f"- languages: up to {bounds.languages} spoken languages: every language "
+        "in the CV, including the mother tongue. The language name exactly as "
+        "written in the CV, in the CV's language, and the level the CV gives for "
+        'that language, exactly as written (for example "mother tongue"); level '
+        "null if the CV gives none.\n"
+        "Only search_terms are translated. Every other value stays exactly as "
+        "written in the CV, in the CV's language."
     )
 
 
@@ -350,6 +358,9 @@ _TYPOGRAPHY = str.maketrans(
 )
 _YEAR = re.compile(r"(?<!\d)\d{4}(?!\d)")
 _CONTACT_MARKS = ("@", "://", "www.")
+# Company legal forms as whole words, on normalized text. Not "SE": it is
+# also in "Java SE".
+_LEGAL_FORM = re.compile(r"(?<!\w)(?:gmbh|ag|kg|e\. ?v\.|ltd|inc|llc)(?!\w)")
 
 
 def normalize(text: str) -> str:
@@ -381,6 +392,7 @@ class _Part:
     max_chars: int
     from_cv: bool = True  # must occur in the CV
     min_chars: int = 1
+    job_title: bool = False  # must not name a company
 
 
 def check_profile(
@@ -388,7 +400,9 @@ def check_profile(
 ) -> tuple[Profile, tuple[Dropped, ...]]:
     """The profile from ``draft``, with every entry checked against the CV.
 
-    Per entry, in order: contact details (any "@", "://" or "www."), length,
+    Per entry, in order: contact details (any "@", "://" or "www."), a
+    company legal form in a search term (GmbH, AG, KG, e.V., Ltd, Inc, LLC as
+    whole words), length,
     occurrence in the CV (all fields but search_terms), the role's years
     (each must occur in the CV as a four-digit number; start not after end),
     repeats, and the count. Entries that fail are dropped and returned.
@@ -415,7 +429,13 @@ def check_profile(
         "search_terms",
         draft.search_terms,
         parts=lambda term: (
-            _Part(term, bounds.search_term_chars, False, MIN_SEARCH_TERM_CHARS),
+            _Part(
+                term,
+                bounds.search_term_chars,
+                from_cv=False,
+                min_chars=MIN_SEARCH_TERM_CHARS,
+                job_title=True,
+            ),
         ),
         label=lambda term: term,
         key=normalize,
@@ -531,6 +551,8 @@ def _hidden_problem(parts: Sequence[_Part]) -> str | None:
     for part in parts:
         if any(mark in part.text.casefold() for mark in _CONTACT_MARKS):
             return "looks like contact details"
+        if part.job_title and _LEGAL_FORM.search(normalize(part.text)):
+            return "looks like an employer"
     for part in parts:
         if not part.text:
             return "empty"

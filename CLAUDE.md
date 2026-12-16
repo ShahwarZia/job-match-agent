@@ -80,6 +80,12 @@ jobsuche-client and a local Ollama model.
 - Every step emits a typed event (model call, tool call, stop, report skipped, report) with `elapsed_s`. A model call event carries `cut_off`. A tool call event carries `error` and `repeat` (answered from an earlier result, set when `JobTools.repeated_calls` rose during the dispatch). `OllamaError` propagates; an invalid report raises `AgentError` with messages that leave out input values.
 - Never put Pydantic models with docstrings or `type` aliases into schemas the model reads: docstrings become descriptions and `type` aliases become `$defs`.
 
+## Profile
+- The extraction prompt translates only `search_terms`. Role titles, language names and levels stay exactly as written in the CV, in the CV's language: a live run had the model translate role titles and language names into German, and the check dropped all of them.
+- Live runs also showed projects within a job listed as roles, employer and project names as search terms, and the mother tongue and lower degrees left out; the prompt now asks for employments with their years, job titles only, every language and every degree.
+- Search terms with a company legal form as a whole word (GmbH, AG, KG, e.V., Ltd, Inc, LLC) are dropped as "looks like an employer", without the value. Not SE: it is also in "Java SE". Only search terms are checked this way.
+- Limit of the check: it proves that each value occurs in the CV, not that a level belongs to its language or that years belong to their role. "Englisch C2" passes when the CV has "Englisch" and "C2" anywhere. PR 7 reads language levels from the CV in code.
+
 ## CLI
 - `job-match --cv PATH [--model NAME] [--json] REQUEST`. The CV is `.md`, `.txt`, `.pdf` or `.docx` with at most 8,000 characters after cleanup, until PR 6 replaces it with a compact profile.
 - Event lines go to stderr as they happen; a tool line ends in `ok`, `error` or `repeat`. A cut-off model call ends in "cut off at the token limit"; the report line names the dropped and the missing refs; a skipped report gets "report skipped: no job details were fetched". The CV text is never printed, not even in error messages.

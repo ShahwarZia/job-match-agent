@@ -191,6 +191,44 @@ def test_no_search_term_left() -> None:
     assert str(exc_info.value) == "The model's profile has no usable search term"
 
 
+@pytest.mark.parametrize(
+    "term",
+    [
+        "Musterwerk GmbH",
+        "Musterwerk Software GmbH & Co. KG",
+        "Beispiel AG",
+        "Kieler Segelverein e.V.",
+        "Segelverein e. V.",
+        "Example Ltd.",
+        "Example Inc",
+        "Example LLC",
+        "Beispiel gmbh",
+    ],
+)
+def test_search_term_with_a_legal_form_is_dropped(term: str) -> None:
+    profile, dropped = check_profile(
+        draft(search_terms=["Softwareentwickler", term]), ""
+    )
+    assert profile.search_terms == ("Softwareentwickler",)
+    assert [entry.line() for entry in dropped] == [
+        "dropped search_terms: looks like an employer"
+    ]
+
+
+def test_legal_forms_count_only_as_whole_words() -> None:
+    terms = ("Java SE Entwickler", "Agile Coach", "Baggerfahrer", "Incident Manager")
+    profile, dropped = check_profile(draft(search_terms=list(terms)), "")
+    assert profile.search_terms == terms
+    assert dropped == ()
+
+
+def test_legal_forms_are_checked_only_in_search_terms() -> None:
+    cv_text = "Beispiel AG, Sprachen: Deutsch"
+    profile, dropped = check_profile(draft(education=["Beispiel AG"]), cv_text)
+    assert profile.education == ("Beispiel AG",)
+    assert dropped == ()
+
+
 # 3. Storage
 
 
@@ -428,16 +466,24 @@ def test_extraction_prompts() -> None:
         '"level"]},"maxItems":4}},"required":["search_terms","city","skills",'
         '"roles","education","languages"]}\n'
         "- search_terms: up to 6 job titles for the search, German titles first, "
-        "then English titles that job ads in Germany also use.\n"
+        "then English titles that job ads in Germany also use. Job titles only: "
+        "never employer, project or product names.\n"
         "- city: the city the job seeker lives in or wants to work in, as in the "
         "CV; null if the CV names none.\n"
         "- skills: up to 25 skills, technologies and methods, as in the CV.\n"
-        "- roles: up to 6 jobs: the title as in the CV, without the employer; "
-        "start_year and end_year as four-digit years; end_year null if the job is "
-        "ongoing.\n"
-        "- education: up to 3 degrees, as in the CV.\n"
-        "- languages: up to 4 spoken languages, with the level as written in the "
-        "CV; level null if the CV gives none."
+        "- roles: up to 6 employments, each with its job title exactly as written "
+        "in the CV, in the CV's language, without the employer; start_year and "
+        "end_year are the years of that employment, as four-digit years; "
+        "end_year null if it is ongoing. Projects within a job are not roles.\n"
+        "- education: up to 3 degrees, as in the CV: every degree in the CV, not "
+        "only the highest.\n"
+        "- languages: up to 4 spoken languages: every language in the CV, "
+        "including the mother tongue. The language name exactly as written in "
+        "the CV, in the CV's language, and the level the CV gives for that "
+        'language, exactly as written (for example "mother tongue"); level null '
+        "if the CV gives none.\n"
+        "Only search_terms are translated. Every other value stays exactly as "
+        "written in the CV, in the CV's language."
     )
 
 
