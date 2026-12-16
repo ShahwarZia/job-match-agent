@@ -28,21 +28,15 @@ from job_match_agent.agent import (
     run_agent,
 )
 from job_match_agent.chat import ReplyCutOffError
+from job_match_agent.cv import MAX_CV_CHARS, CvError, read_cv
 from job_match_agent.ollama import ContextOverflowError, OllamaChat, OllamaError
 from job_match_agent.tools import JobTools
 
 EXIT_OK = 0
 EXIT_RUNTIME = 1
 EXIT_USAGE = 2
-CV_SUFFIXES = (".md", ".txt")
-# PR 6 replaces the raw CV in the prompt with a compact profile.
-MAX_CV_CHARS = 8000
 BA_TIMEOUT_S = 15.0
 NOTHING_RATED = "No job details were fetched, so no job was rated."
-
-
-class CvError(Exception):
-    """The CV file cannot be used. The message never contains CV text."""
 
 
 @dataclass(frozen=True)
@@ -83,7 +77,10 @@ def parse_args(argv: Sequence[str] | None) -> Args:
         "--cv",
         required=True,
         type=Path,
-        help=f"CV as .md or .txt, at most {MAX_CV_CHARS:,} characters",
+        help=(
+            f"CV as .md, .txt, .pdf or .docx, at most {MAX_CV_CHARS:,} "
+            "characters of text"
+        ),
     )
     parser.add_argument(
         "--model", help="Ollama model (default: OLLAMA_MODEL or llama3.2:3b)"
@@ -101,28 +98,6 @@ def parse_args(argv: Sequence[str] | None) -> Args:
         json=namespace.json,
         request=namespace.request,
     )
-
-
-def read_cv(path: Path) -> str:
-    """The CV text. Raises ``CvError`` with a message that names only the path."""
-    if path.suffix.lower() not in CV_SUFFIXES:
-        raise CvError(f"{path}: only .md and .txt CVs are supported for now")
-    try:
-        text = path.read_text(encoding="utf-8")
-    except FileNotFoundError:
-        raise CvError(f"{path}: file not found") from None
-    except UnicodeDecodeError:
-        raise CvError(f"{path}: not UTF-8 text") from None
-    except OSError as exc:
-        raise CvError(f"{path}: cannot read the file ({exc.strerror})") from None
-    if not text.strip():
-        raise CvError(f"{path}: the CV is empty")
-    if len(text) > MAX_CV_CHARS:
-        raise CvError(
-            f"{path}: the CV has {len(text):,} characters; "
-            f"at most {MAX_CV_CHARS:,} are supported for now"
-        )
-    return text
 
 
 def _make_model(name: str | None) -> OllamaChat:

@@ -23,7 +23,7 @@ jobsuche-client and a local Ollama model.
 - Every HTTP or model call has an explicit timeout.
 
 ## Pinned on purpose
-- Python 3.14: uv 0.13 defaults to 3.15, and markitdown supports Python only up to 3.14.
+- Python 3.14: everything is tested on 3.14, while uv 0.13 defaults to 3.15. Moving to 3.15 is a change of its own.
 - jobsuche-client is pinned at tag `v0.1.0` via `[tool.uv.sources]`.
 - Change neither without asking.
 
@@ -42,6 +42,18 @@ jobsuche-client and a local Ollama model.
 - `uv run python scripts/record_ollama_replies.py`, with Ollama running and all three models pulled. It takes several minutes.
 - It overwrites `tests/fixtures/ollama/*.json`, so re-record only on purpose, for example after an Ollama upgrade. Then review the diff and adapt the client, never the fixtures.
 - I run it myself. Claude does not run it.
+
+## CV reader
+- `read_cv` in `cv.py` picks the reader by suffix, in any case: `.md` and `.txt` (UTF-8; a BOM is dropped), `.pdf` and `.docx`. Any other suffix is a `CvError` that lists these four.
+- PDF: pdfminer.six (MIT), `extract_text` with default layout settings. It keeps two columns apart and umlauts intact. DOCX: mammoth (BSD-2-Clause), `extract_raw_text`: one paragraph per line, a two-column table read cell by cell. Not markitdown (about 200 MB of onnxruntime and numpy for file-type detection we don't need; it flattens DOCX table cells into one line) and not Docling (torch with CUDA, 2.7 GB).
+- Measured column gap: pdfminer kept two columns drawn row by row apart at 10 pt, but merged a sidebar line with a main line at 6 and 4 pt; at about 10 pt the result depends on which glyphs meet at the column edge. The fixture uses 24 pt, so the test checks our code, not pdfminer's tuning.
+- Cleanup (`clean_text`, every format, in order): Unicode NFKC; drop pdfminer's "(cid:N)" placeholders; split lines at every line break (pdfminer's page-break form feed, `\r\n`, `\r`, Word's vertical tab); drop private-use characters (icon fonts) and control characters other than tab; strip trailing whitespace; collapse runs of blank lines into one, none at the start or end. The 8,000-character limit applies after cleanup.
+- Caps: files are read up to 10 MB (one byte past the cap at most); PDFs up to 10 pages, counted from the page tree before any page is read; a DOCX may unpack to at most 50 MB (the sizes listed in the zip, which bound what zipfile returns). A PDF's compressed streams are not bounded: pdfminer has no setting for that.
+- Errors: `CvError` names the path and the problem, never file content and never a parser's message. Cases: unsupported suffix, not found, not readable, larger than 10 MB, not UTF-8, PDF cannot be parsed, PDF password-protected, more than 10 pages, PDF without readable text (suggests exporting a text PDF or a DOCX), DOCX cannot be parsed (also a password-protected DOCX or an old .doc: both are OLE containers, not zips), DOCX unpacks to more than 50 MB, empty after cleanup, too long after cleanup.
+- Deliberate exception to "unexpected exceptions propagate": `_parse` catches every exception around the parser calls only (both pdfminer calls, the zip check and mammoth), which work on the file's bytes in memory, so whatever they raise is about the file. Besides their own classes (`PDFSyntaxError`, `PSEOF`, `PDFPasswordIncorrect`, `zipfile.BadZipFile`, `ExpatError`), both raise built-in ones on damaged files (pdfminer: `ValueError`, `TypeError`, `AttributeError`, `AssertionError`; mammoth: `OSError`, `zlib.error`), and their messages can quote the file (pdfminer: `/b'trailerSECRET'`). `CvError` is raised `from None`, so no traceback carries the original.
+- pdfminer logs warnings that quote raw PDF values; its `pdfminer` logger gets a `NullHandler` and `propagate = False`, so nothing reaches stderr or the root logger. Neither library calls `warnings.warn` with file content (pdfminer's one call is a fixed `DeprecationWarning`).
+- Fixtures: `scripts/make_cv_fixtures.py` writes `tests/fixtures/cv/` (one- and two-column PDFs, a two-column DOCX, a PDF without text, a password-protected PDF) from the fictional Alex Muster, with umlauts. Regenerating gives byte-identical files with the locked versions (reportlab invariant mode, fixed DOCX core properties and zip times). It is offline and fictional, so Claude may run it. Never edit these fixtures by hand.
+- mammoth ships no type hints: a mypy override for that module only. reportlab is checked through `types-reportlab`.
 
 ## Job tools
 - Two tools: `search_jobs(what, where, radius_km)` and `get_job_details(ref)` in `tools.py`.
@@ -69,7 +81,7 @@ jobsuche-client and a local Ollama model.
 - Never put Pydantic models with docstrings or `type` aliases into schemas the model reads: docstrings become descriptions and `type` aliases become `$defs`.
 
 ## CLI
-- `job-match --cv PATH [--model NAME] [--json] REQUEST`. The CV is `.md` or `.txt` with at most 8,000 characters until PR 6 replaces it with a compact profile.
+- `job-match --cv PATH [--model NAME] [--json] REQUEST`. The CV is `.md`, `.txt`, `.pdf` or `.docx` with at most 8,000 characters after cleanup, until PR 6 replaces it with a compact profile.
 - Event lines go to stderr as they happen; a tool line ends in `ok`, `error` or `repeat`. A cut-off model call ends in "cut off at the token limit"; the report line names the dropped and the missing refs; a skipped report gets "report skipped: no job details were fetched". The CV text is never printed, not even in error messages.
 - The report goes to stdout as a table, or as JSON with `--json`. A skipped report prints "No job details were fetched, so no job was rated." and never "No matching jobs found.", because the search may have found jobs.
 - Exit codes: 0 success, also after a cut-off gathering call; 1 runtime error (Ollama, context overflow, a cut-off report reply, invalid report, or every BA call of the run failed); 2 usage error (arguments, CV file, `OLLAMA_*` values).
