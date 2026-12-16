@@ -5,8 +5,15 @@ import os
 from pathlib import Path
 
 import pytest
+from fakes import FakeModel, cut_off_reply, reply
 from pydantic import JsonValue
 
+from job_match_agent.chat import (
+    ChatResult,
+    ReplyCutOffError,
+    SystemMessage,
+    UserMessage,
+)
 from job_match_agent.cv import read_cv
 from job_match_agent.profile import (
     DRAFT_BOUNDS,
@@ -14,7 +21,11 @@ from job_match_agent.profile import (
     ProfileDraft,
     ProfileError,
     check_profile,
+    extract_profile,
+    extraction_prompt,
+    extraction_system_prompt,
     load_profile,
+    profile_schema,
     save_profile,
 )
 
@@ -319,3 +330,184 @@ def test_load_unreadable_profile(tmp_path: Path) -> None:
     with pytest.raises(ProfileError) as exc_info:
         load_profile(tmp_path)
     assert str(exc_info.value) == f"{tmp_path}: cannot read the file (Is a directory)"
+
+
+# 4. Extraction
+
+
+def test_profile_schema() -> None:
+    year = {"anyOf": [{"type": "integer"}, {"type": "null"}]}
+    assert profile_schema() == {
+        "type": "object",
+        "properties": {
+            "search_terms": {
+                "type": "array",
+                "items": {"type": "string", "maxLength": 40},
+                "maxItems": 6,
+                "minItems": 1,
+            },
+            "city": {"anyOf": [{"type": "string", "maxLength": 40}, {"type": "null"}]},
+            "skills": {
+                "type": "array",
+                "items": {"type": "string", "maxLength": 24},
+                "maxItems": 25,
+            },
+            "roles": {
+                "type": "array",
+                "items": {
+                    "type": "object",
+                    "properties": {
+                        "title": {"type": "string", "maxLength": 50},
+                        "start_year": year,
+                        "end_year": year,
+                    },
+                    "required": ["title", "start_year", "end_year"],
+                },
+                "maxItems": 6,
+            },
+            "education": {
+                "type": "array",
+                "items": {"type": "string", "maxLength": 60},
+                "maxItems": 3,
+            },
+            "languages": {
+                "type": "array",
+                "items": {
+                    "type": "object",
+                    "properties": {
+                        "language": {"type": "string", "maxLength": 20},
+                        "level": {
+                            "anyOf": [
+                                {"type": "string", "maxLength": 30},
+                                {"type": "null"},
+                            ]
+                        },
+                    },
+                    "required": ["language", "level"],
+                },
+                "maxItems": 4,
+            },
+        },
+        "required": [
+            "search_terms",
+            "city",
+            "skills",
+            "roles",
+            "education",
+            "languages",
+        ],
+    }
+
+
+def test_extraction_prompts() -> None:
+    assert extraction_system_prompt("CV TEXT") == (
+        "You turn a CV into a short profile for a job search on the job board of "
+        "the German Bundesagentur für Arbeit.\n"
+        "- Copy every value except search_terms word for word from the CV, in its "
+        "spelling and language.\n"
+        "- Leave out names, contact details, addresses, dates of birth, "
+        "nationality and employer names.\n\n"
+        "The CV:\n<cv>\nCV TEXT\n</cv>"
+    )
+    assert extraction_prompt(profile_schema()) == (
+        "Write the profile now. Reply only with JSON that follows this schema:\n"
+        '{"type":"object","properties":{"search_terms":{"type":"array","items":'
+        '{"type":"string","maxLength":40},"maxItems":6,"minItems":1},"city":'
+        '{"anyOf":[{"type":"string","maxLength":40},{"type":"null"}]},"skills":'
+        '{"type":"array","items":{"type":"string","maxLength":24},"maxItems":25},'
+        '"roles":{"type":"array","items":{"type":"object","properties":{"title":'
+        '{"type":"string","maxLength":50},"start_year":{"anyOf":[{"type":"integer"},'
+        '{"type":"null"}]},"end_year":{"anyOf":[{"type":"integer"},{"type":"null"}]}},'
+        '"required":["title","start_year","end_year"]},"maxItems":6},"education":'
+        '{"type":"array","items":{"type":"string","maxLength":60},"maxItems":3},'
+        '"languages":{"type":"array","items":{"type":"object","properties":'
+        '{"language":{"type":"string","maxLength":20},"level":{"anyOf":[{"type":'
+        '"string","maxLength":30},{"type":"null"}]}},"required":["language",'
+        '"level"]},"maxItems":4}},"required":["search_terms","city","skills",'
+        '"roles","education","languages"]}\n'
+        "- search_terms: up to 6 job titles for the search, German titles first, "
+        "then English titles that job ads in Germany also use.\n"
+        "- city: the city the job seeker lives in or wants to work in, as in the "
+        "CV; null if the CV names none.\n"
+        "- skills: up to 25 skills, technologies and methods, as in the CV.\n"
+        "- roles: up to 6 jobs: the title as in the CV, without the employer; "
+        "start_year and end_year as four-digit years; end_year null if the job is "
+        "ongoing.\n"
+        "- education: up to 3 degrees, as in the CV.\n"
+        "- languages: up to 4 spoken languages, with the level as written in the "
+        "CV; level null if the CV gives none."
+    )
+
+
+def sample_draft_reply() -> ChatResult:
+    """The sample profile as the model would write it."""
+    draft_fields = sample_profile().model_dump(exclude={"version", "radius_km"})
+    return reply(json.dumps(draft_fields, ensure_ascii=False))
+
+
+@pytest.mark.anyio
+async def test_extraction_call() -> None:
+    cv_text = read_cv(SAMPLE_CV)
+    model = FakeModel([sample_draft_reply()])
+
+    extraction = await extract_profile(model, cv_text)
+
+    assert extraction.profile == sample_profile()
+    assert extraction.dropped == ()
+    assert (
+        extraction.duration_s,
+        extraction.prompt_tokens,
+        extraction.output_tokens,
+    ) == (10.0, 100, 20)
+    [call] = model.received
+    assert call.tools == ()
+    assert call.response_format == profile_schema()
+    assert call.messages == (
+        SystemMessage(content=extraction_system_prompt(cv_text)),
+        UserMessage(content=extraction_prompt(profile_schema())),
+    )
+
+
+@pytest.mark.anyio
+@pytest.mark.parametrize(
+    ("content", "problem"),
+    [
+        pytest.param(
+            "SECRET, not JSON",
+            "The model's profile is not valid: Invalid JSON: expected value at "
+            "line 1 column 1",
+            id="not-json",
+        ),
+        pytest.param(
+            '{"search_terms": ["SECRET"], "skills": "SECRET"}',
+            "The model's profile is not valid: city: Field required; skills: "
+            "Input should be a valid array; roles: Field required; education: "
+            "Field required; languages: Field required",
+            id="wrong-shape",
+        ),
+        pytest.param(
+            json.dumps(
+                {
+                    "search_terms": ["SECRET@example.org"],
+                    "city": None,
+                    "skills": [],
+                    "roles": [],
+                    "education": [],
+                    "languages": [],
+                }
+            ),
+            "The model's profile has no usable search term",
+            id="no-search-term",
+        ),
+    ],
+)
+async def test_invalid_profile_reply(content: str, problem: str) -> None:
+    with pytest.raises(ProfileError) as exc_info:
+        await extract_profile(FakeModel([reply(content)]), "CV TEXT")
+    assert str(exc_info.value) == problem
+
+
+@pytest.mark.anyio
+async def test_cut_off_profile_reply() -> None:
+    with pytest.raises(ReplyCutOffError):
+        await extract_profile(FakeModel([cut_off_reply()]), "CV TEXT")
