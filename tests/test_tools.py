@@ -12,7 +12,7 @@ from job_match_agent.tools import (
     JobDetailsArgs,
     JobTools,
     SearchJobsArgs,
-    _schema_without_titles,
+    is_error_result,
 )
 
 pytestmark = pytest.mark.anyio
@@ -22,6 +22,13 @@ Loader = Callable[[str], dict[str, Any]]
 Handler = Callable[[httpx.Request], httpx.Response]
 
 DETAILS_REF = "13645-283946-S"  # in details_v4.json and first in the search list
+# ba/search_v6_arbeit.json lists these refs first, in this order:
+# 13645-283946-S, 10001-1004060594-S, 10001-1004060379-S,
+# 12362-CR047206_6620CS-S, 10001-1004028442-S, 12362-TR301444_1530CS2-S, ...
+SEARCH_REPEAT = (
+    "Note: the results of this search were already returned earlier "
+    "in this conversation."
+)
 
 
 def fixture_router(load_fixture: Loader, search: str = "search_v6_arbeit") -> Handler:
@@ -85,8 +92,16 @@ async def test_specs_shape() -> None:
 
     assert [spec.name for spec in specs] == ["search_jobs", "get_job_details"]
     search_spec, details_spec = specs
-    assert "at most 10 jobs" in search_spec.description
-    assert "cut to 1500 characters" in details_spec.description
+    assert search_spec.description == (
+        "Search the job board of the Bundesagentur für Arbeit (Germany). "
+        "Returns at most 10 jobs as JSON: {total, jobs: [{ref, title, employer, "
+        "city}]}. At most 2 calls per run."
+    )
+    assert details_spec.description == (
+        "Get the ad of one job found by search_jobs, by its ref. Returns JSON: "
+        "{ref, title, employer, city, description, truncated}. The description "
+        "is cut to 1500 characters. At most 4 calls per run."
+    )
     fields = SearchJobsArgs.model_fields
     assert search_spec.parameters == {
         "type": "object",
@@ -130,18 +145,37 @@ async def test_specs_shape() -> None:
         assert all(field.description for field in model.model_fields.values())
 
 
-def test_schema_without_titles_keeps_a_field_named_title() -> None:
-    schema: JsonObject = {
-        "title": "Model",
-        "type": "object",
-        "properties": {"title": {"title": "Title", "type": "string"}},
-        "required": ["title"],
-    }
-    assert _schema_without_titles(schema) == {
-        "type": "object",
-        "properties": {"title": {"type": "string"}},
-        "required": ["title"],
-    }
+async def test_specs_state_the_configured_limits() -> None:
+    async with JobsucheClient() as client:
+        tools = JobTools(
+            client,
+            max_searches=1,
+            max_details=3,
+            max_results=5,
+            max_description_chars=800,
+        )
+        search_spec, details_spec = tools.specs()
+
+    assert search_spec.description == (
+        "Search the job board of the Bundesagentur für Arbeit (Germany). "
+        "Returns at most 5 jobs as JSON: {total, jobs: [{ref, title, employer, "
+        "city}]}. At most 1 call per run."
+    )
+    assert details_spec.description == (
+        "Get the ad of one job found by search_jobs, by its ref. Returns JSON: "
+        "{ref, title, employer, city, description, truncated}. The description "
+        "is cut to 800 characters. At most 3 calls per run."
+    )
+
+
+async def test_specs_stay_the_same_as_calls_are_used(load_fixture: Loader) -> None:
+    tools, client, _ = make_tools(fixture_router(load_fixture))
+    before = tools.specs()
+    async with client:
+        await tools.dispatch(search())
+        await tools.dispatch(details())
+
+    assert tools.specs() == before
 
 
 # 2. search_jobs
@@ -228,6 +262,87 @@ async def test_unknown_arguments_are_ignored_with_a_note(load_fixture: Loader) -
     assert requests[0].url.params["page"] == "1"  # the ignored page=2 was not used
 
 
+@pytest.mark.parametrize(
+    "arguments",
+    [
+        {"where": "Kiel", "radius_km": "25", "what": "Python Entwickler"},
+        {"what": "  python   ENTWICKLER ", "where": "KIEL"},
+        {"what": "Python\tEntwickler", "where": "Kiel", "radius_km": 25},
+    ],
+)
+async def test_repeated_search_does_not_reach_the_ba(
+    load_fixture: Loader, arguments: JsonObject
+) -> None:
+    tools, client, requests = make_tools(fixture_router(load_fixture))
+    async with client:
+        await tools.dispatch(search("Python Entwickler", "Kiel"))
+        repeat = await tools.dispatch(ToolCall(name="search_jobs", arguments=arguments))
+        other = await tools.dispatch(search("Data", "Kiel"))
+
+    assert repeat.content == (
+        "Note: the results of this search were already returned earlier in this "
+        "conversation. Refs not fetched yet: 13645-283946-S, 10001-1004060594-S, "
+        "10001-1004060379-S, 12362-CR047206_6620CS-S, 10001-1004028442-S. "
+        "Next: call get_job_details with one of them, search with other words, "
+        "or reply without a tool call if you have enough."
+    )
+    # The repeat took no search slot: the second of two still reached the BA.
+    assert other.content.startswith('{"total":27,')
+    assert len(requests) == 2
+    assert (tools.job_board_calls, tools.repeated_calls) == (2, 1)
+
+
+async def test_search_with_another_radius_is_not_a_repeat(
+    load_fixture: Loader,
+) -> None:
+    tools, client, requests = make_tools(fixture_router(load_fixture))
+    async with client:
+        await tools.dispatch(search())
+        message = await tools.dispatch(search(radius_km=50))
+
+    assert message.content.startswith('{"total":27,')
+    assert len(requests) == 2
+
+
+async def test_repeat_check_comes_before_the_limit_check(load_fixture: Loader) -> None:
+    tools, client, requests = make_tools(fixture_router(load_fixture), max_searches=1)
+    async with client:
+        await tools.dispatch(search())
+        message = await tools.dispatch(search())
+
+    # No search slot is left, so the hint offers no new search.
+    assert message.content == (
+        "Note: the results of this search were already returned earlier in this "
+        "conversation. Refs not fetched yet: 13645-283946-S, 10001-1004060594-S, "
+        "10001-1004060379-S, 12362-CR047206_6620CS-S, 10001-1004028442-S. "
+        "Next: call get_job_details with one of them, "
+        "or reply without a tool call if you have enough."
+    )
+    assert len(requests) == 1
+
+
+async def test_failed_search_is_not_remembered(load_fixture: Loader) -> None:
+    succeed = fixture_router(load_fixture)
+    failures = [httpx.Response(503)]
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        return failures.pop() if failures else succeed(request)
+
+    tools, client, requests = make_tools(handler)
+    async with client:
+        failed = await tools.dispatch(search())
+        retried = await tools.dispatch(search())
+        repeat = await tools.dispatch(search())
+
+    assert failed.content == "Error: the job board returned HTTP 503."
+    assert retried.content.startswith('{"total":27,')
+    # Both search slots are used: the repeat is answered before the limit check.
+    assert repeat.content.startswith(f"{SEARCH_REPEAT} Refs not fetched yet: ")
+    assert len(requests) == 2
+    assert (tools.job_board_calls, tools.job_board_errors) == (2, 1)
+    assert tools.repeated_calls == 1  # the retry after the failure is no repeat
+
+
 # 3. get_job_details
 
 
@@ -274,9 +389,11 @@ async def test_repeated_details_are_not_resent(load_fixture: Loader) -> None:
         await tools.dispatch(details())
         message = await tools.dispatch(details())
 
+    # No detail slot is left, so a search would be useless: only replying remains.
     assert message.content == (
-        f"Note: the details of {DETAILS_REF} were already returned earlier "
-        "in this conversation."
+        "Note: the details of 13645-283946-S were already returned earlier in this "
+        "conversation. Nothing more can be fetched in this run, so reply without "
+        "a tool call."
     )
     assert len(requests) == 2  # one search, one details call
 
@@ -391,7 +508,11 @@ async def test_search_limit(load_fixture: Loader) -> None:
         message = await tools.dispatch(search("Java", "Kiel"))
 
     assert message.content == (
-        "Error: search limit reached (2 per run). Work with the jobs already found."
+        "Error: search limit reached (2 per run). Refs not fetched yet: "
+        "13645-283946-S, 10001-1004060594-S, 10001-1004060379-S, "
+        "12362-CR047206_6620CS-S, 10001-1004028442-S. "
+        "Next: call get_job_details with one of them, "
+        "or reply without a tool call if you have enough."
     )
     assert len(requests) == 2
 
@@ -405,7 +526,7 @@ async def test_details_limit(load_fixture: Loader) -> None:
 
     assert message.content == (
         "Error: details limit reached (1 per run). "
-        "Work with the details already returned."
+        "Nothing more can be fetched in this run, so reply without a tool call."
     )
     assert len(requests) == 2
     assert list(tools.details) == [tools.seen_refs[0]]
@@ -454,9 +575,125 @@ async def test_failed_calls_count_toward_the_limits(load_fixture: Loader) -> Non
     assert search_again.content.startswith("Error: search limit reached (1 per run).")
     assert len(requests) == 2
     assert tools.details == {}
+    assert (tools.job_board_calls, tools.job_board_errors) == (2, 1)
 
 
-# 5. Unexpected problems propagate
+async def test_job_board_counters_skip_calls_that_never_reach_the_ba(
+    load_fixture: Loader,
+) -> None:
+    tools, client, requests = make_tools(fixture_router(load_fixture))
+    async with client:
+        assert (tools.job_board_calls, tools.job_board_errors) == (0, 0)
+        assert tools.repeated_calls == 0
+        await tools.dispatch(search(what="P"))  # invalid arguments
+        await tools.dispatch(details("12345-1-S"))  # unknown ref
+        await tools.dispatch(search())
+        await tools.dispatch(search())  # already searched
+        await tools.dispatch(details())
+        await tools.dispatch(details())  # already fetched
+
+    assert len(requests) == 2
+    assert (tools.job_board_calls, tools.job_board_errors) == (2, 0)
+    assert tools.repeated_calls == 2
+
+
+@pytest.mark.parametrize(
+    ("content", "expected"),
+    [
+        ('{"total":0,"jobs":[]}', False),
+        ("Note: the details of 1-S were already returned earlier.", False),
+        ("Note: ignored unknown arguments: page.\n{}", False),
+        ("Error: unknown tool 'x'.", True),
+        ("Note: ignored unknown arguments: query.\nError: invalid arguments", True),
+        ('{"description":"Error: not at the start"}', False),
+    ],
+)
+def test_is_error_result(content: str, expected: bool) -> None:
+    assert is_error_result(content) is expected
+
+
+# 5. Next steps in results without new data
+
+
+async def test_hint_lists_five_unrequested_refs_in_first_seen_order(
+    load_fixture: Loader,
+) -> None:
+    tools, client, _ = make_tools(fixture_router(load_fixture))
+    async with client:
+        await tools.dispatch(search())
+        await tools.dispatch(details("10001-1004060379-S"))  # the third ref
+        message = await tools.dispatch(details("10001-1004060379-S"))
+
+    assert message.content == (
+        "Note: the details of 10001-1004060379-S were already returned earlier in "
+        "this conversation. Refs not fetched yet: 13645-283946-S, "
+        "10001-1004060594-S, 12362-CR047206_6620CS-S, 10001-1004028442-S, "
+        "12362-TR301444_1530CS2-S. Next: call get_job_details with one of them, "
+        "search with other words, or reply without a tool call if you have enough."
+    )
+
+
+async def test_hint_skips_refs_whose_details_call_failed(
+    load_fixture: Loader,
+) -> None:
+    succeed = fixture_router(load_fixture)
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        if "/pc/v4/jobdetails/" in request.url.path:
+            return httpx.Response(503)
+        return succeed(request)
+
+    tools, client, requests = make_tools(handler)
+    async with client:
+        await tools.dispatch(search())
+        failed = await tools.dispatch(details("13645-283946-S"))
+        repeat = await tools.dispatch(search())
+        again = await tools.dispatch(details("13645-283946-S"))
+
+    assert failed.content == "Error: the job board returned HTTP 503."
+    assert repeat.content == (
+        "Note: the results of this search were already returned earlier in this "
+        "conversation. Refs not fetched yet: 10001-1004060594-S, "
+        "10001-1004060379-S, 12362-CR047206_6620CS-S, 10001-1004028442-S, "
+        "12362-TR301444_1530CS2-S. Next: call get_job_details with one of them, "
+        "search with other words, or reply without a tool call if you have enough."
+    )
+    # The failed ref can still be requested: that reaches the BA and counts.
+    assert again.content == "Error: the job board returned HTTP 503."
+    assert len(requests) == 3
+    assert (tools.job_board_calls, tools.job_board_errors) == (3, 2)
+
+
+async def test_hint_offers_a_search_without_refs(load_fixture: Loader) -> None:
+    tools, client, _ = make_tools(fixture_router(load_fixture, "search_empty"))
+    async with client:
+        await tools.dispatch(search("Xylophonbauer", "Kiel"))
+        message = await tools.dispatch(search("Xylophonbauer", "Kiel"))
+
+    assert message.content == (
+        "Note: the results of this search were already returned earlier in this "
+        "conversation. Next: search with other words, "
+        "or reply without a tool call if you have enough."
+    )
+
+
+async def test_hint_offers_no_search_once_detail_slots_are_used_up(
+    load_fixture: Loader,
+) -> None:
+    tools, client, _ = make_tools(fixture_router(load_fixture), max_details=1)
+    async with client:
+        await tools.dispatch(search())
+        await tools.dispatch(details())
+        message = await tools.dispatch(search())  # one search slot is still left
+
+    assert message.content == (
+        "Note: the results of this search were already returned earlier in this "
+        "conversation. Nothing more can be fetched in this run, so reply without "
+        "a tool call."
+    )
+
+
+# 6. Unexpected problems propagate
 
 
 async def test_malformed_job_board_reply_propagates() -> None:
@@ -477,7 +714,7 @@ async def test_unexpected_exception_propagates() -> None:
             await tools.dispatch(search())
 
 
-# 6. Construction
+# 7. Construction
 
 
 @pytest.mark.parametrize(
@@ -496,3 +733,9 @@ async def test_constructor_rejects_invalid_limits(
     async with JobsucheClient() as client:
         with pytest.raises(ValueError, match=match):
             JobTools(client, **kwargs)
+
+
+async def test_max_details_is_exposed() -> None:
+    async with JobsucheClient() as client:
+        assert JobTools(client).max_details == 4
+        assert JobTools(client, max_details=2).max_details == 2
