@@ -1,10 +1,18 @@
-"""``job-match --cv PATH [--model NAME] [--json] REQUEST``.
+"""``job-match profile`` and ``job-match match``.
 
-Event lines go to stderr as they happen; the report goes to stdout, as a
-table or as JSON. The CV text is never printed.
+``job-match profile --cv PATH [--out PATH] [--force] [--model NAME]`` reads
+the CV, extracts a profile in one model call and saves it for review. That
+call is the only one that sees the CV.
 
-Exit codes: 0 success, 1 runtime error (Ollama, the BA, the report),
-2 usage error (arguments, CV file, ``OLLAMA_*`` settings).
+``job-match match [--profile PATH] [--model NAME] [--json] [REQUEST]`` runs
+the agent on the profile.
+
+Trace lines go to stderr; the profile or the report goes to stdout. The CV
+text is never printed.
+
+Exit codes: 0 success, 1 runtime error (Ollama, the BA, the model's reply,
+writing the profile), 2 usage error (arguments, CV file, profile file,
+``OLLAMA_*`` settings).
 """
 
 import argparse
@@ -30,50 +38,72 @@ from job_match_agent.agent import (
 from job_match_agent.chat import ReplyCutOffError
 from job_match_agent.cv import MAX_CV_CHARS, CvError, read_cv
 from job_match_agent.ollama import ContextOverflowError, OllamaChat, OllamaError
+from job_match_agent.profile import (
+    DEFAULT_PROFILE_PATH,
+    PROFILE_NUM_PREDICT,
+    Extraction,
+    Profile,
+    ProfileError,
+    check_can_save,
+    default_request,
+    extract_profile,
+    load_profile,
+    save_profile,
+)
 from job_match_agent.tools import JobTools
 
 EXIT_OK = 0
 EXIT_RUNTIME = 1
 EXIT_USAGE = 2
 BA_TIMEOUT_S = 15.0
+MATCH_NUM_PREDICT = 512  # the report bounds in agent.py are sized for this
 NOTHING_RATED = "No job details were fetched, so no job was rated."
+MODEL_HELP = "Ollama model (default: OLLAMA_MODEL or llama3.2:3b)"
 
 
 @dataclass(frozen=True)
-class Args:
+class ProfileArgs:
     cv: Path
+    out: Path
+    force: bool
+    model: str | None
+
+
+@dataclass(frozen=True)
+class MatchArgs:
+    profile: Path
     model: str | None
     json: bool
-    request: str
+    request: str | None  # None: built from the profile
 
 
 def main(argv: Sequence[str] | None = None) -> int:
     """Entry point of ``job-match``. Returns the exit code."""
     args = parse_args(argv)  # exits with 2 on argument errors
-    try:
-        cv_text = read_cv(args.cv)
-        model = _make_model(args.model)
-    except (CvError, ValueError) as exc:
-        _error(str(exc))
-        return EXIT_USAGE
-    try:
-        return asyncio.run(_run(model, cv_text, args))
-    except ContextOverflowError as exc:
-        _error(f"{exc}\nShorten the CV or raise OLLAMA_NUM_CTX.")
-    except (OllamaError, ReplyCutOffError, AgentError) as exc:
-        _error(str(exc))
-    return EXIT_RUNTIME
+    if isinstance(args, ProfileArgs):
+        return _profile_command(args)
+    return _match_command(args)
 
 
-def parse_args(argv: Sequence[str] | None) -> Args:
+def parse_args(argv: Sequence[str] | None) -> ProfileArgs | MatchArgs:
     parser = argparse.ArgumentParser(
         prog="job-match",
         description=(
-            "Find jobs on the Bundesagentur für Arbeit job board that match "
-            "a CV, with a local Ollama model."
+            "Find jobs on the Bundesagentur für Arbeit job board that match your "
+            "profile, with a local Ollama model. Make the profile once with "
+            "'job-match profile', review and edit it, then run 'job-match match'."
         ),
     )
-    parser.add_argument(
+    commands = parser.add_subparsers(dest="command", required=True, metavar="COMMAND")
+    profile = commands.add_parser(
+        "profile",
+        help="make a profile from your CV",
+        description=(
+            "Read the CV, extract a profile with the model and save it as JSON. "
+            "Only this command sends the CV to the model."
+        ),
+    )
+    profile.add_argument(
         "--cv",
         required=True,
         type=Path,
@@ -82,39 +112,135 @@ def parse_args(argv: Sequence[str] | None) -> Args:
             "characters of text"
         ),
     )
-    parser.add_argument(
-        "--model", help="Ollama model (default: OLLAMA_MODEL or llama3.2:3b)"
+    profile.add_argument(
+        "--out",
+        type=Path,
+        default=DEFAULT_PROFILE_PATH,
+        help=f"where to save the profile (default: {DEFAULT_PROFILE_PATH})",
     )
-    parser.add_argument("--json", action="store_true", help="print JSON")
-    parser.add_argument(
-        "request", help="what you are looking for, e.g. 'Python developer near Kiel'"
+    profile.add_argument(
+        "--force",
+        action="store_true",
+        help="replace an existing profile, which may hold your edits",
+    )
+    profile.add_argument("--model", help=MODEL_HELP)
+    match = commands.add_parser(
+        "match",
+        help="find jobs that match your profile",
+        description="Search the job board with the profile and rate the jobs.",
+    )
+    match.add_argument(
+        "--profile",
+        type=Path,
+        default=DEFAULT_PROFILE_PATH,
+        help=f"profile from 'job-match profile' (default: {DEFAULT_PROFILE_PATH})",
+    )
+    match.add_argument("--model", help=MODEL_HELP)
+    match.add_argument("--json", action="store_true", help="print JSON")
+    match.add_argument(
+        "request",
+        nargs="?",
+        help=(
+            "what you are looking for, e.g. 'Python developer near Kiel' "
+            "(default: the profile's search terms in its city)"
+        ),
     )
     namespace = parser.parse_args(argv)
-    if not namespace.request.strip():
-        parser.error("REQUEST must not be empty")
-    return Args(
-        cv=namespace.cv,
+    if namespace.command == "profile":
+        return ProfileArgs(
+            cv=namespace.cv,
+            out=namespace.out,
+            force=namespace.force,
+            model=namespace.model,
+        )
+    if namespace.request is not None and not namespace.request.strip():
+        match.error("REQUEST must not be empty")
+    return MatchArgs(
+        profile=namespace.profile,
         model=namespace.model,
         json=namespace.json,
         request=namespace.request,
     )
 
 
-def _make_model(name: str | None) -> OllamaChat:
+def _profile_command(args: ProfileArgs) -> int:
+    try:
+        # Before the model call: a minute of CPU must not end in a refusal.
+        check_can_save(args.out, force=args.force)
+        cv_text = read_cv(args.cv)
+        model = _make_model(args.model, PROFILE_NUM_PREDICT)
+    except (ProfileError, CvError, ValueError) as exc:
+        _error(str(exc))
+        return EXIT_USAGE
+    try:
+        extraction = asyncio.run(_extract(model, cv_text))
+        print(format_extraction(extraction), file=sys.stderr)
+        save_profile(extraction.profile, args.out, force=args.force)
+    except ContextOverflowError as exc:
+        _error(f"{exc}\nShorten the CV or raise OLLAMA_NUM_CTX.")
+        return EXIT_RUNTIME
+    except (OllamaError, ReplyCutOffError, ProfileError) as exc:
+        _error(str(exc))
+        return EXIT_RUNTIME
+    print(
+        f"profile saved to {args.out}; review and edit it, then run job-match match",
+        file=sys.stderr,
+    )
+    print(extraction.profile.model_dump_json(indent=2))
+    return EXIT_OK
+
+
+def _match_command(args: MatchArgs) -> int:
+    try:
+        profile = load_profile(args.profile)
+        request = args.request or default_request(profile)
+        if request is None:
+            raise ProfileError(
+                f"{args.profile}: the profile has no city; add one or give a REQUEST"
+            )
+        model = _make_model(args.model, MATCH_NUM_PREDICT)
+    except (ProfileError, ValueError) as exc:
+        _error(str(exc))
+        return EXIT_USAGE
+    try:
+        return asyncio.run(_run(model, profile, request, args))
+    except ContextOverflowError as exc:
+        _error(f"{exc}\nShorten the profile or raise OLLAMA_NUM_CTX.")
+    except (OllamaError, ReplyCutOffError, AgentError) as exc:
+        _error(str(exc))
+    return EXIT_RUNTIME
+
+
+def _make_model(name: str | None, num_predict: int) -> OllamaChat:
     """Raises ``ValueError`` for invalid ``OLLAMA_*`` settings or an empty name."""
-    return OllamaChat.from_env(model=name)
+    return OllamaChat.from_env(model=name, num_predict=num_predict)
 
 
 def _make_client() -> JobsucheClient:
     return JobsucheClient(timeout=BA_TIMEOUT_S)
 
 
-async def _run(model: OllamaChat, cv_text: str, args: Args) -> int:
+async def _extract(model: OllamaChat, cv_text: str) -> Extraction:
+    async with model:
+        return await extract_profile(model, cv_text)
+
+
+def format_extraction(extraction: Extraction) -> str:
+    """The call's line and the dropped entries, for stderr."""
+    call = (
+        f"profile call: {extraction.duration_s:.1f} s, "
+        f"{extraction.prompt_tokens} prompt tokens, "
+        f"{extraction.output_tokens} output"
+    )
+    return "\n".join([call, *(entry.line() for entry in extraction.dropped)])
+
+
+async def _run(
+    model: OllamaChat, profile: Profile, request: str, args: MatchArgs
+) -> int:
     async with model, _make_client() as client:
         tools = JobTools(client)
-        result = await run_agent(
-            model, tools, cv_text, args.request, on_event=_print_event
-        )
+        result = await run_agent(model, tools, profile, request, on_event=_print_event)
     if tools.job_board_calls and tools.job_board_errors == tools.job_board_calls:
         _error("the BA job board did not answer any request; try again later")
         return EXIT_RUNTIME

@@ -554,7 +554,54 @@ def _year_problem(role: DraftRole, cv: CvText) -> str | None:
     return None
 
 
+# The profile in a match run
+
+
+def profile_text(profile: Profile) -> str:
+    """The profile's CV facts for the match prompt, one line per field;
+    empty fields are left out. Search terms, city and radius are
+    instructions, not facts, so ``system_prompt`` states them itself."""
+    languages = (
+        entry.language if entry.level is None else f"{entry.language} ({entry.level})"
+        for entry in profile.languages
+    )
+    fields = (
+        ("Skills", ", ".join(profile.skills)),
+        ("Roles", "; ".join(f"{r.title} ({_years(r)})" for r in profile.roles)),
+        ("Education", "; ".join(profile.education)),
+        ("Languages", "; ".join(languages)),
+    )
+    return "\n".join(f"{name}: {value}" for name, value in fields if value)
+
+
+def _years(role: Role) -> str:
+    if role.start_year is None:
+        return "ongoing" if role.end_year is None else f"until {role.end_year}"
+    end = "today" if role.end_year is None else str(role.end_year)
+    return f"{role.start_year} to {end}"
+
+
+def default_request(profile: Profile) -> str | None:
+    """The request when none is given: the search terms in the city. None
+    without a city: then the request must name the place."""
+    if profile.city is None:
+        return None
+    *first, last = profile.search_terms
+    titles = f"{', '.join(first)} or {last}" if first else last
+    return f"Find jobs as {titles} in {profile.city}."
+
+
 # Storage
+
+
+def check_can_save(path: Path, *, force: bool) -> None:
+    """Raises ``ProfileError`` if saving to ``path`` would replace a profile
+    without ``force``. The CLI calls it before the model call, too."""
+    if not force and path.exists():
+        raise ProfileError(
+            f"{path}: a profile exists already and may hold your edits; "
+            "use --force to replace it"
+        )
 
 
 def save_profile(profile: Profile, path: Path, *, force: bool = False) -> None:
@@ -565,11 +612,7 @@ def save_profile(profile: Profile, path: Path, *, force: bool = False) -> None:
     ``path`` with ``os.replace``, so a failed write (a full disk) leaves an
     existing profile as it was.
     """
-    if not force and path.exists():
-        raise ProfileError(
-            f"{path}: a profile exists already and may hold your edits; "
-            "use --force to replace it"
-        )
+    check_can_save(path, force=force)
     data = profile.model_dump_json(indent=2) + "\n"
     temporary: Path | None = None
     try:

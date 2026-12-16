@@ -26,6 +26,7 @@ from job_match_agent.chat import (
     ToolSpec,
     UserMessage,
 )
+from job_match_agent.profile import Profile, profile_text
 from job_match_agent.schema import compact_errors, model_schema
 from job_match_agent.tools import JobTools, first_city, is_error_result
 
@@ -197,20 +198,28 @@ def report_schema(refs: Sequence[str]) -> JsonObject:
     }
 
 
-def system_prompt(cv_text: str) -> str:
-    """Instructions and the CV. Identical in every call, so Ollama caches it."""
+def system_prompt(profile: Profile) -> str:
+    """Instructions and the profile, never the CV. Identical in every call, so
+    Ollama caches it."""
+    place = (
+        "- The profile names no city; search where the request says.\n"
+        if profile.city is None
+        else f"- Search in {profile.city} with radius_km {profile.radius_km}, "
+        "unless the request names another place.\n"
+    )
     return (
         "You help a job seeker find suitable jobs on the job board of the German "
         "Bundesagentur für Arbeit. You work in a loop: call search_jobs and "
         "get_job_details as often as useful, and every tool result comes back "
         "to you. The tools have limits per run and tell you when one is reached.\n"
-        "- Search with short terms. German job titles often find more, e.g. "
-        "'Softwareentwickler' instead of 'software developer'.\n"
-        "- Never copy CV text into tool arguments.\n"
+        "- Search with these job titles, German first: "
+        f"{', '.join(profile.search_terms)}. Use one title per search.\n"
+        f"{place}"
         "- Read the details of the most promising jobs before you judge them.\n"
         "- When you have enough information, reply with one short sentence and "
         "no tool call.\n\n"
-        f"The job seeker's CV:\n<cv>\n{cv_text}\n</cv>"
+        "The job seeker's profile:\n"
+        f"<profile>\n{profile_text(profile)}\n</profile>"
     )
 
 
@@ -222,7 +231,8 @@ def report_prompt(schema: JsonObject, jobs: Sequence[tuple[str, str]]) -> str:
         "Write the report now. Reply only with JSON that follows this schema:\n"
         f"{schema_json}\n"
         f"- One item for each of these jobs, identified by its ref:{job_lines}\n"
-        "- fit: strong, partial or weak, judged against the CV. Best fit first.\n"
+        "- fit: strong, partial or weak, judged against the profile. "
+        "Best fit first.\n"
         f"- matched_skills and missing_skills: at most {MAX_SKILLS} short "
         "entries each.\n"
         f"- reason: one sentence, at most {MAX_REASON_CHARS} characters."
@@ -236,7 +246,7 @@ def _ignore(event: AgentEvent) -> None:
 async def run_agent(
     model: ChatModel,
     tools: JobTools,
-    cv_text: str,
+    profile: Profile,
     request: str,
     *,
     limits: AgentLimits = DEFAULT_LIMITS,
@@ -244,6 +254,8 @@ async def run_agent(
     clock: Callable[[], float] = time.monotonic,
 ) -> AgentResult:
     """Run one search for ``request`` and return the checked report.
+
+    The model sees ``profile``, never the CV.
 
     ``OllamaError`` propagates. Tool problems reach the model as tool
     results. A gathering reply cut off at the token limit ends gathering;
@@ -254,7 +266,7 @@ async def run_agent(
     start = clock()
     events: list[AgentEvent] = []
     messages: list[Message] = [
-        SystemMessage(content=system_prompt(cv_text)),
+        SystemMessage(content=system_prompt(profile)),
         UserMessage(content=request),
     ]
     model_calls = 0

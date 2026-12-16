@@ -11,6 +11,7 @@ from fakes import (
     reply,
     report_item,
     report_reply,
+    sample_profile,
     search_call,
 )
 from jobsuche_client import JobsucheClient
@@ -44,6 +45,7 @@ from job_match_agent.chat import (
     UserMessage,
 )
 from job_match_agent.ollama import ContextOverflowError, OllamaError
+from job_match_agent.profile import profile_text
 from job_match_agent.tools import JobTools
 
 pytestmark = pytest.mark.anyio
@@ -52,7 +54,7 @@ pytestmark = pytest.mark.anyio
 Loader = Callable[[str], dict[str, Any]]
 Handler = Callable[[httpx.Request], httpx.Response]
 
-CV = "Alex Muster (fictional), Python developer in Kiel. CV-MARKER-7f3a"
+PROFILE = sample_profile()
 REQUEST = "Python developer near Kiel"
 # The first four refs of ba/search_v6_arbeit.json. The mock serves
 # ba/details_v4.json (REF1's details) for every details request.
@@ -98,7 +100,7 @@ async def run(
         result = await run_agent(
             model,
             tools,
-            CV,
+            PROFILE,
             REQUEST,
             limits=limits,
             on_event=seen.append,
@@ -137,9 +139,9 @@ async def test_full_run(load_fixture: Loader) -> None:
     assert result.duration_s == 40.0
 
     first, second, third, report = model.received
-    # First call: stable system message with the CV, then the request.
+    # First call: stable system message with the profile, then the request.
     assert first.messages == (
-        SystemMessage(content=system_prompt(CV)),
+        SystemMessage(content=system_prompt(PROFILE)),
         UserMessage(content=REQUEST),
     )
     assert first.tools == tools.specs()
@@ -460,7 +462,12 @@ async def test_cut_off_report_reply_propagates(load_fixture: Loader) -> None:
     async with JobsucheClient(transport=transport, max_retries=0) as client:
         with pytest.raises(ReplyCutOffError, match="cut off at the token limit"):
             await run_agent(
-                model, JobTools(client), CV, REQUEST, on_event=seen.append, clock=clock
+                model,
+                JobTools(client),
+                PROFILE,
+                REQUEST,
+                on_event=seen.append,
+                clock=clock,
             )
 
     # The trace shows the cut-off report call before the error.
@@ -544,7 +551,8 @@ def test_report_prompt_for_two_fetched_jobs() -> None:
         "  - 13645-283946-S: "
         "Softwareentwickler / Test Engineer C++ und Python (m/w/d)\n"
         "  - 10001-1004060594-S: Software Architekt (m/w/d)\n"
-        "- fit: strong, partial or weak, judged against the CV. Best fit first.\n"
+        "- fit: strong, partial or weak, judged against the profile. "
+        "Best fit first.\n"
         "- matched_skills and missing_skills: at most 5 short entries each.\n"
         "- reason: one sentence, at most 100 characters."
     )
@@ -565,14 +573,51 @@ async def test_no_report_call_without_fetched_jobs(load_fixture: Loader) -> None
     assert result.duration_s == 20.0
 
 
-def test_system_prompt_wraps_the_cv() -> None:
-    prompt = system_prompt(CV)
-    assert prompt.endswith(f"<cv>\n{CV}\n</cv>")
+def test_system_prompt_holds_the_profile() -> None:
+    assert system_prompt(PROFILE) == (
+        "You help a job seeker find suitable jobs on the job board of the German "
+        "Bundesagentur für Arbeit. You work in a loop: call search_jobs and "
+        "get_job_details as often as useful, and every tool result comes back "
+        "to you. The tools have limits per run and tell you when one is reached.\n"
+        "- Search with these job titles, German first: Softwareentwickler, "
+        "Python-Entwickler, Backend-Entwickler, Software Developer, Python "
+        "Developer. Use one title per search.\n"
+        "- Search in Kiel with radius_km 25, unless the request names another "
+        "place.\n"
+        "- Read the details of the most promising jobs before you judge them.\n"
+        "- When you have enough information, reply with one short sentence and "
+        "no tool call.\n\n"
+        "The job seeker's profile:\n"
+        f"<profile>\n{profile_text(PROFILE)}\n</profile>"
+    )
+
+
+def test_system_prompt_without_city() -> None:
+    prompt = system_prompt(PROFILE.model_copy(update={"city": None}))
     assert (
-        "\n- When you have enough information, reply with one short sentence and "
-        "no tool call.\n"
+        "Use one title per search.\n"
+        "- The profile names no city; search where the request says.\n"
+        "- Read the details"
     ) in prompt
-    assert "German job titles" in prompt
+
+
+async def test_no_prompt_holds_cv_text(load_fixture: Loader) -> None:
+    """Match runs see only the profile: nothing from the CV beyond its
+    checked entries, so no name and no contact details."""
+    _, model, _, _ = await run(
+        load_fixture,
+        [
+            reply("", search_call()),
+            reply("", details_call(REF1)),
+            reply("Done."),
+            report_reply(report_item(REF1)),
+        ],
+    )
+
+    prompts = [m.content for call in model.received for m in call.messages]
+    assert len(model.received) == 4
+    for marker in ("alex.muster@example.org", "Alex Muster", "<cv>"):
+        assert all(marker not in prompt for prompt in prompts)
 
 
 async def test_unknown_and_repeated_refs_are_dropped(load_fixture: Loader) -> None:
@@ -735,7 +780,7 @@ async def test_defaults_use_the_real_clock(load_fixture: Loader) -> None:
     model = FakeModel([reply("Done.")])
     transport = httpx.MockTransport(ba_router(load_fixture))
     async with JobsucheClient(transport=transport, max_retries=0) as client:
-        result = await run_agent(model, JobTools(client), CV, REQUEST)
+        result = await run_agent(model, JobTools(client), PROFILE, REQUEST)
 
     assert result.stop_reason == "model_done"
     assert 0 <= result.duration_s < 5

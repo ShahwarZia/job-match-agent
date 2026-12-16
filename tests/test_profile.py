@@ -5,11 +5,18 @@ import os
 from pathlib import Path
 
 import pytest
-from fakes import FakeModel, cut_off_reply, reply
+from fakes import (
+    SAMPLE_CV,
+    SAMPLE_PROFILE,
+    FakeModel,
+    cut_off_reply,
+    draft_reply,
+    reply,
+    sample_profile,
+)
 from pydantic import JsonValue
 
 from job_match_agent.chat import (
-    ChatResult,
     ReplyCutOffError,
     SystemMessage,
     UserMessage,
@@ -17,21 +24,20 @@ from job_match_agent.chat import (
 from job_match_agent.cv import read_cv
 from job_match_agent.profile import (
     DRAFT_BOUNDS,
-    Profile,
+    Language,
     ProfileDraft,
     ProfileError,
+    Role,
     check_profile,
+    default_request,
     extract_profile,
     extraction_prompt,
     extraction_system_prompt,
     load_profile,
     profile_schema,
+    profile_text,
     save_profile,
 )
-
-SAMPLES = Path(__file__).parent.parent / "samples"
-SAMPLE_PROFILE = SAMPLES / "profile_sample.json"
-SAMPLE_CV = SAMPLES / "cv_sample.md"
 
 
 def draft(**fields: JsonValue) -> ProfileDraft:
@@ -45,10 +51,6 @@ def draft(**fields: JsonValue) -> ProfileDraft:
         "languages": [],
     }
     return ProfileDraft.model_validate(empty | fields)
-
-
-def sample_profile() -> Profile:
-    return load_profile(SAMPLE_PROFILE)
 
 
 # 1. The sample
@@ -439,16 +441,10 @@ def test_extraction_prompts() -> None:
     )
 
 
-def sample_draft_reply() -> ChatResult:
-    """The sample profile as the model would write it."""
-    draft_fields = sample_profile().model_dump(exclude={"version", "radius_km"})
-    return reply(json.dumps(draft_fields, ensure_ascii=False))
-
-
 @pytest.mark.anyio
 async def test_extraction_call() -> None:
     cv_text = read_cv(SAMPLE_CV)
-    model = FakeModel([sample_draft_reply()])
+    model = FakeModel([draft_reply(sample_profile())])
 
     extraction = await extract_profile(model, cv_text)
 
@@ -511,3 +507,45 @@ async def test_invalid_profile_reply(content: str, problem: str) -> None:
 async def test_cut_off_profile_reply() -> None:
     with pytest.raises(ReplyCutOffError):
         await extract_profile(FakeModel([cut_off_reply()]), "CV TEXT")
+
+
+# 5. The profile in a match run
+
+
+def test_profile_text() -> None:
+    assert profile_text(sample_profile()) == (
+        "Skills: Python, TypeScript, JavaScript, SQL, FastAPI, Django, Flask, "
+        "Celery, REST, OpenAPI, React, PostgreSQL, Redis, pandas, Docker\n"
+        "Roles: Software Developer (2022 to today); Junior Developer (2020 to "
+        "2022); Working Student, Software Development (2018 to 2020)\n"
+        "Education: B.Sc. Computer Science\n"
+        "Languages: German (B2); English (C1)"
+    )
+
+
+def test_profile_text_years_levels_and_empty_fields() -> None:
+    profile = sample_profile().model_copy(
+        update={
+            "skills": (),
+            "roles": (
+                Role(title="A", start_year=None, end_year=2019),
+                Role(title="B", start_year=None, end_year=None),
+            ),
+            "education": (),
+            "languages": (Language(language="Polnisch", level=None),),
+        }
+    )
+    assert profile_text(profile) == (
+        "Roles: A (until 2019); B (ongoing)\nLanguages: Polnisch"
+    )
+
+
+def test_default_request() -> None:
+    profile = sample_profile()
+    assert default_request(profile) == (
+        "Find jobs as Softwareentwickler, Python-Entwickler, Backend-Entwickler, "
+        "Software Developer or Python Developer in Kiel."
+    )
+    one_term = profile.model_copy(update={"search_terms": ("Koch",)})
+    assert default_request(one_term) == "Find jobs as Koch in Kiel."
+    assert default_request(profile.model_copy(update={"city": None})) is None

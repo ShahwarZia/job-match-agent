@@ -3,6 +3,7 @@
 import json
 from collections.abc import Sequence
 from dataclasses import dataclass
+from pathlib import Path
 from types import TracebackType
 from typing import Self
 
@@ -15,6 +16,16 @@ from job_match_agent.chat import (
     ToolCall,
     ToolSpec,
 )
+from job_match_agent.profile import Profile, load_profile
+
+SAMPLES = Path(__file__).parent.parent / "samples"
+SAMPLE_CV = SAMPLES / "cv_sample.md"
+SAMPLE_PROFILE = SAMPLES / "profile_sample.json"
+
+
+def sample_profile() -> Profile:
+    """The hand-written profile of the fictional Alex Muster."""
+    return load_profile(SAMPLE_PROFILE)
 
 
 class FakeClock:
@@ -94,6 +105,12 @@ def reply(content: str = "", *calls: ToolCall, prompt_tokens: int = 100) -> Chat
         output_tokens=20,
         duration_s=10.0,
     )
+
+
+def draft_reply(profile: Profile) -> ChatResult:
+    """A scripted extraction reply: ``profile`` as the model writes it."""
+    fields = profile.model_dump(exclude={"version", "radius_km"})
+    return reply(json.dumps(fields, ensure_ascii=False))
 
 
 def cut_off_reply() -> ReplyCutOffError:
