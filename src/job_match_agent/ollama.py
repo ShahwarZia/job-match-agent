@@ -123,6 +123,7 @@ class OllamaChat:
         cls,
         *,
         model: str | None = None,
+        num_predict: int = 512,
         transport: httpx.AsyncBaseTransport | None = None,
     ) -> Self:
         """Build a client from ``OLLAMA_*`` environment variables.
@@ -130,7 +131,8 @@ class OllamaChat:
         ``OLLAMA_BASE_URL`` (default ``http://127.0.0.1:11434``),
         ``OLLAMA_MODEL`` (default ``llama3.2:3b``; ``model`` overrides it),
         ``OLLAMA_NUM_CTX`` (default 8192) and ``OLLAMA_THINK`` (``true`` or
-        ``false``; unset leaves ``think`` out of the request).
+        ``false``; unset leaves ``think`` out of the request). ``num_predict``
+        is the caller's: it depends on the reply, not on the machine.
         """
         if model is None:
             model = os.environ.get("OLLAMA_MODEL", DEFAULT_MODEL)
@@ -138,6 +140,7 @@ class OllamaChat:
             model=model,
             base_url=os.environ.get("OLLAMA_BASE_URL", DEFAULT_BASE_URL),
             num_ctx=_int_from_env("OLLAMA_NUM_CTX", DEFAULT_NUM_CTX),
+            num_predict=num_predict,
             think=_bool_from_env("OLLAMA_THINK"),
             transport=transport,
         )

@@ -7,12 +7,16 @@ from typing import Any
 import httpx
 import pytest
 from fakes import (
+    SAMPLE_CV,
+    SAMPLE_PROFILE,
     FakeModel,
     cut_off_reply,
     details_call,
+    draft_reply,
     reply,
     report_item,
     report_reply,
+    sample_profile,
     search_call,
 )
 from jobsuche_client import JobsucheClient
@@ -26,28 +30,31 @@ from job_match_agent.agent import (
     StopEvent,
     ToolCallEvent,
 )
-from job_match_agent.chat import ChatResult, SystemMessage
+from job_match_agent.chat import ChatResult, SystemMessage, UserMessage
 from job_match_agent.ollama import ContextOverflowError, OllamaChat, OllamaError
+from job_match_agent.profile import Profile, save_profile
 
 # Any: raw, untyped fixture JSON (see load_fixture in conftest.py).
 Loader = Callable[[str], dict[str, Any]]
 Handler = Callable[[httpx.Request], httpx.Response]
 
-SAMPLE_CV = Path(__file__).parent.parent / "samples" / "cv_sample.md"
 CV_FIXTURES = Path(__file__).parent / "fixtures" / "cv"
-# In the sample and in every CV fixture; never printed.
+# In the sample and in every CV fixture; never printed, never in a match prompt.
 CV_LINES = ("Musterwerk Software GmbH", "alex.muster@example.org")
 REQUEST = "Python developer near Kiel"
 REF1 = "13645-283946-S"
 ENV_VARS = ("OLLAMA_BASE_URL", "OLLAMA_MODEL", "OLLAMA_NUM_CTX", "OLLAMA_THINK")
+SAMPLE_JSON = SAMPLE_PROFILE.read_text(encoding="utf-8")
+CALL_LINE = "profile call: 10.0 s, 100 prompt tokens, 20 output"
 
 
 class Patched:
-    """The fake model and the model name ``main`` asked for."""
+    """The fake model and what ``main`` asked the factory for."""
 
     def __init__(self) -> None:
         self.model: FakeModel | None = None
         self.model_name: str | None = "not called"
+        self.num_predict: int | None = None
 
 
 def ba_router(load_fixture: Loader) -> Handler:
@@ -59,16 +66,21 @@ def ba_router(load_fixture: Loader) -> Handler:
     return route
 
 
+def no_ba(request: httpx.Request) -> httpx.Response:
+    raise AssertionError("the profile command must not reach the BA")
+
+
 def patch(
     monkeypatch: pytest.MonkeyPatch,
     script: Sequence[ChatResult | Exception],
-    ba: Handler,
+    ba: Handler = no_ba,
 ) -> Patched:
     """Swap the CLI's model and BA client for a scripted model and a mock BA."""
     patched = Patched()
 
-    def make_model(name: str | None) -> FakeModel:
+    def make_model(name: str | None, num_predict: int) -> FakeModel:
         patched.model_name = name
+        patched.num_predict = num_predict
         patched.model = FakeModel(script)
         return patched.model
 
@@ -78,6 +90,12 @@ def patch(
     monkeypatch.setattr(cli, "_make_model", make_model)
     monkeypatch.setattr(cli, "_make_client", make_client)
     return patched
+
+
+def write_profile(tmp_path: Path, profile: Profile | None = None) -> Path:
+    path = tmp_path / "profile.json"
+    save_profile(profile or sample_profile(), path)
+    return path
 
 
 def good_script() -> list[ChatResult | Exception]:
@@ -95,17 +113,266 @@ def assert_no_cv_text(*outputs: str) -> None:
             assert line not in output
 
 
-# 1. Success
+def exit_code(argv: list[str]) -> int | str | None:
+    with pytest.raises(SystemExit) as exc_info:
+        cli.main(argv)
+    return exc_info.value.code
 
 
-def test_prints_events_and_table(
+# 1. profile: success
+
+
+def test_profile_saves_and_prints(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    patched = patch(monkeypatch, [draft_reply(sample_profile())])
+    out_path = tmp_path / "new" / "profile.json"
+
+    assert cli.main(["profile", "--cv", str(SAMPLE_CV), "--out", str(out_path)]) == 0
+
+    out, err = capsys.readouterr()
+    assert out == SAMPLE_JSON
+    assert out_path.read_text(encoding="utf-8") == SAMPLE_JSON
+    assert err == (
+        f"{CALL_LINE}\n"
+        f"profile saved to {out_path}; review and edit it, then run job-match match\n"
+    )
+    assert_no_cv_text(out, err)
+    assert (patched.model_name, patched.num_predict) == (None, 1024)
+    assert patched.model is not None and patched.model.closed
+    [call] = patched.model.received
+    assert call.tools == ()
+
+
+def test_profile_prints_dropped_entries(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    profile = sample_profile()
+    draft = profile.model_copy(
+        update={"skills": (*profile.skills, "COBOL", "alex.muster@example.org")}
+    )
+    patch(monkeypatch, [draft_reply(draft)])
+    out_path = tmp_path / "profile.json"
+
+    assert cli.main(["profile", "--cv", str(SAMPLE_CV), "--out", str(out_path)]) == 0
+
+    out, err = capsys.readouterr()
+    assert out == SAMPLE_JSON
+    assert err.splitlines()[:3] == [
+        CALL_LINE,
+        'dropped skills "COBOL": not in the CV',
+        "dropped skills: looks like contact details",
+    ]
+    assert_no_cv_text(out, err)
+
+
+@pytest.mark.parametrize("name", ["two_columns.pdf", "two_columns.docx"])
+def test_profile_from_pdf_and_docx(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+    name: str,
+) -> None:
+    patched = patch(monkeypatch, [draft_reply(sample_profile())])
+
+    argv = ["profile", "--cv", str(CV_FIXTURES / name), "--out", str(tmp_path / "p")]
+    assert cli.main(argv) == 0
+    out, err = capsys.readouterr()
+    assert patched.model is not None
+    system = patched.model.received[0].messages[0]
+    assert isinstance(system, SystemMessage)
+    assert "Musterstraße 12" in system.content
+    assert "Software Developer, Musterwerk Software GmbH, Kiel" in system.content
+    assert_no_cv_text(out, err)
+
+
+def test_profile_default_path_and_model(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    monkeypatch.chdir(tmp_path)  # data/ here is a temporary folder
+    patched = patch(monkeypatch, [draft_reply(sample_profile())])
+
+    argv = ["profile", "--cv", str(SAMPLE_CV), "--model", "granite4.1:3b"]
+    assert cli.main(argv) == 0
+    assert (tmp_path / "data" / "profile.json").read_text(encoding="utf-8") == (
+        SAMPLE_JSON
+    )
+    assert patched.model_name == "granite4.1:3b"
+
+
+def test_force_replaces_after_the_call(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    out_path = tmp_path / "profile.json"
+    out_path.write_text("my edits\n", encoding="utf-8")
+    patch(monkeypatch, [draft_reply(sample_profile())])
+
+    argv = ["profile", "--cv", str(SAMPLE_CV), "--out", str(out_path), "--force"]
+    assert cli.main(argv) == 0
+    assert out_path.read_text(encoding="utf-8") == SAMPLE_JSON
+
+
+# 2. profile: errors
+
+
+def test_existing_profile_is_refused_before_the_call(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    out_path = tmp_path / "profile.json"
+    out_path.write_text("my edits\n", encoding="utf-8")
+    patched = patch(monkeypatch, [draft_reply(sample_profile())])
+
+    assert cli.main(["profile", "--cv", str(SAMPLE_CV), "--out", str(out_path)]) == 2
+    out, err = capsys.readouterr()
+    assert out == ""
+    assert err == (
+        f"job-match: error: {out_path}: a profile exists already and may hold "
+        "your edits; use --force to replace it\n"
+    )
+    assert patched.model is None
+    assert out_path.read_text(encoding="utf-8") == "my edits\n"
+
+
+@pytest.mark.parametrize(
+    ("script", "expected"),
+    [
+        pytest.param(
+            [OllamaError("Cannot connect to Ollama at http://127.0.0.1:11434")],
+            "job-match: error: Cannot connect to Ollama at http://127.0.0.1:11434\n",
+            id="ollama",
+        ),
+        pytest.param(
+            [ContextOverflowError("Prompt does not fit into num_ctx=8192")],
+            "job-match: error: Prompt does not fit into num_ctx=8192\n"
+            "Shorten the CV or raise OLLAMA_NUM_CTX.\n",
+            id="context-overflow",
+        ),
+        pytest.param(
+            [cut_off_reply()],
+            "job-match: error: Reply from llama3.2:3b was cut off at the token "
+            "limit (done_reason 'length', num_predict=512, num_ctx=8192)\n",
+            id="cut-off",
+        ),
+        pytest.param(
+            [reply("alex.muster@example.org")],
+            "job-match: error: The model's profile is not valid: Invalid JSON: "
+            "expected value at line 1 column 1\n",
+            id="invalid",
+        ),
+        pytest.param(
+            [
+                draft_reply(
+                    sample_profile().model_copy(
+                        update={"search_terms": ("alex.muster@example.org",)}
+                    )
+                )
+            ],
+            "job-match: error: The model's profile has no usable search term\n",
+            id="no-search-term",
+        ),
+    ],
+)
+def test_profile_runtime_errors(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+    script: list[ChatResult | Exception],
+    expected: str,
+) -> None:
+    """With --force an existing profile stays as it was."""
+    out_path = tmp_path / "profile.json"
+    out_path.write_text("my edits\n", encoding="utf-8")
+    patched = patch(monkeypatch, script)
+
+    argv = ["profile", "--cv", str(SAMPLE_CV), "--out", str(out_path), "--force"]
+    assert cli.main(argv) == 1
+    out, err = capsys.readouterr()
+    assert out == ""
+    assert err.endswith(expected)
+    assert_no_cv_text(err)
+    assert out_path.read_text(encoding="utf-8") == "my edits\n"
+    assert patched.model is not None and patched.model.closed
+
+
+def test_profile_write_failure(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    (tmp_path / "file").write_text("", encoding="utf-8")
+    out_path = tmp_path / "file" / "profile.json"
+    patch(monkeypatch, [draft_reply(sample_profile())])
+
+    assert cli.main(["profile", "--cv", str(SAMPLE_CV), "--out", str(out_path)]) == 1
+    out, err = capsys.readouterr()
+    assert out == ""
+    assert err == (
+        f"{CALL_LINE}\n"
+        f"job-match: error: {out_path}: cannot write the file (File exists)\n"
+    )
+
+
+@pytest.mark.parametrize(
+    ("name", "data", "problem"),
+    [
+        ("cv.doc", b"SECRET", "only .md, .txt, .pdf and .docx CVs are supported"),
+        ("cv.txt", b"\xff\xfeSECRET", "not UTF-8 text"),
+        (
+            "cv.pdf",
+            (CV_FIXTURES / "password.pdf").read_bytes(),
+            "the PDF is password-protected; export it without a password",
+        ),
+    ],
+)
+def test_cv_errors_exit_with_2(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+    name: str,
+    data: bytes,
+    problem: str,
+) -> None:
+    """The reader's own cases are in test_cv.py."""
+    path = tmp_path / name
+    path.write_bytes(data)
+    patched = patch(monkeypatch, [])
+
+    argv = ["profile", "--cv", str(path), "--out", str(tmp_path / "p.json")]
+    assert cli.main(argv) == 2
+    out, err = capsys.readouterr()
+    assert out == ""
+    assert err == f"job-match: error: {path}: {problem}\n"
+    assert patched.model is None
+
+
+def test_profile_needs_a_cv(capsys: pytest.CaptureFixture[str]) -> None:
+    assert exit_code(["profile"]) == 2
+    assert "the following arguments are required: --cv" in capsys.readouterr().err
+
+
+# 3. match: success
+
+
+def test_match_prints_events_and_table(
+    tmp_path: Path,
     load_fixture: Loader,
     monkeypatch: pytest.MonkeyPatch,
     capsys: pytest.CaptureFixture[str],
 ) -> None:
     patched = patch(monkeypatch, good_script(), ba_router(load_fixture))
+    profile_path = write_profile(tmp_path)
 
-    assert cli.main(["--cv", str(SAMPLE_CV), REQUEST]) == 0
+    assert cli.main(["match", "--profile", str(profile_path), REQUEST]) == 0
 
     out, err = capsys.readouterr()
     assert out.splitlines() == [
@@ -125,19 +392,21 @@ def test_prints_events_and_table(
     assert events[7].endswith(
         "report: 1 jobs kept, refs dropped: none, refs missing: none"
     )
-    assert_no_cv_text(out, err)
-    assert patched.model_name is None
+    assert (patched.model_name, patched.num_predict) == (None, 512)
     assert patched.model is not None and patched.model.closed
+    assert patched.model.received[0].messages[1] == UserMessage(content=REQUEST)
 
 
-def test_json_output(
+def test_match_json_output(
+    tmp_path: Path,
     load_fixture: Loader,
     monkeypatch: pytest.MonkeyPatch,
     capsys: pytest.CaptureFixture[str],
 ) -> None:
     patch(monkeypatch, good_script(), ba_router(load_fixture))
+    profile_path = write_profile(tmp_path)
 
-    assert cli.main(["--cv", str(SAMPLE_CV), "--json", REQUEST]) == 0
+    assert cli.main(["match", "--profile", str(profile_path), "--json", REQUEST]) == 0
 
     out, err = capsys.readouterr()
     result = json.loads(out)
@@ -150,29 +419,73 @@ def test_json_output(
         "report",
     ]
     assert "report: 1 jobs kept" in err
-    assert_no_cv_text(out, err)
 
 
-@pytest.mark.parametrize("name", ["two_columns.pdf", "two_columns.docx"])
-def test_pdf_and_docx_cvs(
+def test_match_without_request_uses_the_profile(
+    tmp_path: Path,
     load_fixture: Loader,
     monkeypatch: pytest.MonkeyPatch,
     capsys: pytest.CaptureFixture[str],
-    name: str,
 ) -> None:
+    monkeypatch.chdir(tmp_path)  # data/ here is a temporary folder
+    save_profile(sample_profile(), Path("data/profile.json"))
     patched = patch(monkeypatch, good_script(), ba_router(load_fixture))
 
-    assert cli.main(["--cv", str(CV_FIXTURES / name), REQUEST]) == 0
-    out, err = capsys.readouterr()
+    assert cli.main(["match", "--model", "granite4.1:3b"]) == 0
+    assert patched.model_name == "granite4.1:3b"
     assert patched.model is not None
-    system = patched.model.received[0].messages[0]
-    assert isinstance(system, SystemMessage)
-    assert "Musterstraße 12" in system.content
-    assert "Software Developer, Musterwerk Software GmbH, Kiel" in system.content
-    assert_no_cv_text(out, err)
+    assert patched.model.received[0].messages[1] == UserMessage(
+        content="Find jobs as Softwareentwickler, Python-Entwickler, "
+        "Backend-Entwickler, Software Developer or Python Developer in Kiel."
+    )
+
+
+def test_match_without_city_needs_a_request(
+    tmp_path: Path,
+    load_fixture: Loader,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    no_city = sample_profile().model_copy(update={"city": None})
+    profile_path = write_profile(tmp_path, no_city)
+    patched = patch(monkeypatch, good_script(), ba_router(load_fixture))
+
+    assert cli.main(["match", "--profile", str(profile_path)]) == 2
+    assert capsys.readouterr().err == (
+        f"job-match: error: {profile_path}: the profile has no city; add one or "
+        "give a REQUEST\n"
+    )
+    assert patched.model is None
+
+    assert cli.main(["match", "--profile", str(profile_path), REQUEST]) == 0
+
+
+def test_profile_then_match_keeps_the_cv_out(
+    tmp_path: Path,
+    load_fixture: Loader,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    """The CV reaches the model once, in the profile call; the match run
+    sees only the saved profile."""
+    profile_path = tmp_path / "profile.json"
+    extraction = patch(monkeypatch, [draft_reply(sample_profile())])
+    argv = ["profile", "--cv", str(SAMPLE_CV), "--out", str(profile_path)]
+    assert cli.main(argv) == 0
+    matching = patch(monkeypatch, good_script(), ba_router(load_fixture))
+    assert cli.main(["match", "--profile", str(profile_path)]) == 0
+
+    assert extraction.model is not None and matching.model is not None
+    extraction_prompt = extraction.model.received[0].messages[0].content
+    assert all(line in extraction_prompt for line in CV_LINES)
+    match_prompts = [
+        message.content for call in matching.model.received for message in call.messages
+    ]
+    assert_no_cv_text(*match_prompts, *capsys.readouterr())
 
 
 def test_cut_off_gathering_still_reports(
+    tmp_path: Path,
     load_fixture: Loader,
     monkeypatch: pytest.MonkeyPatch,
     capsys: pytest.CaptureFixture[str],
@@ -185,7 +498,7 @@ def test_cut_off_gathering_still_reports(
     ]
     patch(monkeypatch, script, ba_router(load_fixture))
 
-    assert cli.main(["--cv", str(SAMPLE_CV), REQUEST]) == 0
+    assert cli.main(["match", "--profile", str(write_profile(tmp_path)), REQUEST]) == 0
     out, err = capsys.readouterr()
     assert out.splitlines()[1].startswith("1  strong  Softwareentwickler")
     events = err.splitlines()
@@ -198,18 +511,8 @@ def test_cut_off_gathering_still_reports(
     assert "model call 4 (report)" in events[6]
 
 
-def test_model_option_is_passed_on(
-    load_fixture: Loader,
-    monkeypatch: pytest.MonkeyPatch,
-    capsys: pytest.CaptureFixture[str],
-) -> None:
-    patched = patch(monkeypatch, good_script(), ba_router(load_fixture))
-
-    assert cli.main(["--cv", str(SAMPLE_CV), "--model", "granite4.1:3b", REQUEST]) == 0
-    assert patched.model_name == "granite4.1:3b"
-
-
 def test_no_details_fetched(
+    tmp_path: Path,
     load_fixture: Loader,
     monkeypatch: pytest.MonkeyPatch,
     capsys: pytest.CaptureFixture[str],
@@ -217,7 +520,7 @@ def test_no_details_fetched(
     script = [reply("", search_call()), reply("Done.")]
     patch(monkeypatch, script, ba_router(load_fixture))
 
-    assert cli.main(["--cv", str(SAMPLE_CV), REQUEST]) == 0
+    assert cli.main(["match", "--profile", str(write_profile(tmp_path)), REQUEST]) == 0
     out, err = capsys.readouterr()
     # The search found jobs, so stdout must not claim that none match.
     assert out == "No job details were fetched, so no job was rated.\n"
@@ -225,6 +528,7 @@ def test_no_details_fetched(
 
 
 def test_report_kept_no_job(
+    tmp_path: Path,
     load_fixture: Loader,
     monkeypatch: pytest.MonkeyPatch,
     capsys: pytest.CaptureFixture[str],
@@ -237,7 +541,7 @@ def test_report_kept_no_job(
     ]
     patch(monkeypatch, script, ba_router(load_fixture))
 
-    assert cli.main(["--cv", str(SAMPLE_CV), REQUEST]) == 0
+    assert cli.main(["match", "--profile", str(write_profile(tmp_path)), REQUEST]) == 0
     out, err = capsys.readouterr()
     assert out == "No matching jobs found.\n"
     assert err.splitlines()[-1].endswith(
@@ -246,6 +550,7 @@ def test_report_kept_no_job(
 
 
 def test_one_failed_search_is_not_an_outage(
+    tmp_path: Path,
     load_fixture: Loader,
     monkeypatch: pytest.MonkeyPatch,
     capsys: pytest.CaptureFixture[str],
@@ -267,17 +572,19 @@ def test_one_failed_search_is_not_an_outage(
     ]
     patch(monkeypatch, script, flaky)
 
-    assert cli.main(["--cv", str(SAMPLE_CV), REQUEST]) == 0
+    assert cli.main(["match", "--profile", str(write_profile(tmp_path)), REQUEST]) == 0
     out, err = capsys.readouterr()
     assert "search_jobs" in err and ": error," in err
     assert out == "No job details were fetched, so no job was rated.\n"
 
 
-# 2. Runtime errors: exit 1
+# 4. match: runtime errors, exit 1
 
 
 def test_job_board_outage(
-    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
 ) -> None:
     script = [
         reply("", search_call()),
@@ -286,7 +593,7 @@ def test_job_board_outage(
     ]
     patch(monkeypatch, script, lambda request: httpx.Response(503))
 
-    assert cli.main(["--cv", str(SAMPLE_CV), REQUEST]) == 1
+    assert cli.main(["match", "--profile", str(write_profile(tmp_path)), REQUEST]) == 1
     out, err = capsys.readouterr()
     assert out == ""
     assert err.endswith(
@@ -298,16 +605,18 @@ def test_job_board_outage(
 @pytest.mark.parametrize(
     ("script", "expected"),
     [
-        (
+        pytest.param(
             [OllamaError("Cannot connect to Ollama at http://127.0.0.1:11434")],
             "job-match: error: Cannot connect to Ollama at http://127.0.0.1:11434\n",
+            id="ollama",
         ),
-        (
+        pytest.param(
             [ContextOverflowError("Prompt does not fit into num_ctx=8192")],
             "job-match: error: Prompt does not fit into num_ctx=8192\n"
-            "Shorten the CV or raise OLLAMA_NUM_CTX.\n",
+            "Shorten the profile or raise OLLAMA_NUM_CTX.\n",
+            id="context-overflow",
         ),
-        (
+        pytest.param(
             [
                 reply("", search_call()),
                 reply("", details_call(REF1)),
@@ -315,8 +624,9 @@ def test_job_board_outage(
                 reply("no JSON here"),
             ],
             "job-match: error: The model's report is not valid: Invalid JSON",
+            id="invalid-report",
         ),
-        (
+        pytest.param(
             [
                 reply("", search_call()),
                 reply("", details_call(REF1)),
@@ -325,10 +635,12 @@ def test_job_board_outage(
             ],
             "job-match: error: Reply from llama3.2:3b was cut off at the token "
             "limit (done_reason 'length', num_predict=512, num_ctx=8192)\n",
+            id="cut-off-report",
         ),
     ],
 )
-def test_runtime_errors(
+def test_match_runtime_errors(
+    tmp_path: Path,
     load_fixture: Loader,
     monkeypatch: pytest.MonkeyPatch,
     capsys: pytest.CaptureFixture[str],
@@ -337,69 +649,59 @@ def test_runtime_errors(
 ) -> None:
     patched = patch(monkeypatch, script, ba_router(load_fixture))
 
-    assert cli.main(["--cv", str(SAMPLE_CV), REQUEST]) == 1
+    assert cli.main(["match", "--profile", str(write_profile(tmp_path)), REQUEST]) == 1
     out, err = capsys.readouterr()
     assert out == ""
     assert expected in err
-    assert_no_cv_text(err)
     assert patched.model is not None and patched.model.closed
 
 
-# 3. Usage errors: exit 2
+# 5. match: usage errors, exit 2
 
 
-def test_missing_cv_option(capsys: pytest.CaptureFixture[str]) -> None:
-    with pytest.raises(SystemExit) as exc_info:
-        cli.main([REQUEST])
-    assert exc_info.value.code == 2
-    assert "the following arguments are required: --cv" in capsys.readouterr().err
+def test_match_without_profile(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    monkeypatch.chdir(tmp_path)  # no data/ here
+    patched = patch(monkeypatch, [])
+
+    assert cli.main(["match", REQUEST]) == 2
+    out, err = capsys.readouterr()
+    assert out == ""
+    assert err == (
+        "job-match: error: data/profile.json: no profile yet; run job-match "
+        "profile --cv FILE first\n"
+    )
+    assert patched.model is None
 
 
-def test_help_names_the_cv_formats(capsys: pytest.CaptureFixture[str]) -> None:
-    with pytest.raises(SystemExit) as exc_info:
-        cli.main(["--help"])
-    assert exc_info.value.code == 0
-    # argparse wraps the help text; compare it with single spaces.
-    help_text = " ".join(capsys.readouterr().out.split())
-    assert "CV as .md, .txt, .pdf or .docx, at most 8,000 characters of text" in (
-        help_text
+def test_match_with_invalid_profile(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    data = json.loads(SAMPLE_JSON)
+    data["skils"] = data.pop("skills")
+    profile_path = tmp_path / "profile.json"
+    profile_path.write_text(json.dumps(data), encoding="utf-8")
+    patch(monkeypatch, [])
+
+    assert cli.main(["match", "--profile", str(profile_path), REQUEST]) == 2
+    assert capsys.readouterr().err == (
+        f"job-match: error: {profile_path}: skills: Field required; "
+        "skils: Extra inputs are not permitted\n"
     )
 
 
-def test_empty_request(capsys: pytest.CaptureFixture[str]) -> None:
-    with pytest.raises(SystemExit) as exc_info:
-        cli.main(["--cv", str(SAMPLE_CV), "  "])
-    assert exc_info.value.code == 2
+def test_empty_request(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
+    profile_path = write_profile(tmp_path)
+    assert exit_code(["match", "--profile", str(profile_path), "  "]) == 2
     assert "REQUEST must not be empty" in capsys.readouterr().err
 
 
-@pytest.mark.parametrize(
-    ("name", "data", "problem"),
-    [
-        ("cv.doc", b"SECRET", "only .md, .txt, .pdf and .docx CVs are supported"),
-        ("cv.txt", b"\xff\xfeSECRET", "not UTF-8 text"),
-        (
-            "cv.pdf",
-            (CV_FIXTURES / "password.pdf").read_bytes(),
-            "the PDF is password-protected; export it without a password",
-        ),
-    ],
-)
-def test_cv_errors_exit_with_2(
-    tmp_path: Path,
-    capsys: pytest.CaptureFixture[str],
-    name: str,
-    data: bytes,
-    problem: str,
-) -> None:
-    """The reader's own cases are in test_cv.py."""
-    path = tmp_path / name
-    path.write_bytes(data)
-
-    assert cli.main(["--cv", str(path), REQUEST]) == 2
-    out, err = capsys.readouterr()
-    assert out == ""
-    assert err == f"job-match: error: {path}: {problem}\n"
+# 6. Both commands
 
 
 @pytest.mark.parametrize(
@@ -410,9 +712,12 @@ def test_cv_errors_exit_with_2(
         ([], {"OLLAMA_NUM_CTX": "8k"}, "OLLAMA_NUM_CTX must be an integer"),
     ],
 )
+@pytest.mark.parametrize("command", ["profile", "match"])
 def test_invalid_model_settings(
+    tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
     capsys: pytest.CaptureFixture[str],
+    command: str,
     argv: list[str],
     env: dict[str, str],
     expected: str,
@@ -421,18 +726,76 @@ def test_invalid_model_settings(
         monkeypatch.delenv(name, raising=False)
     for name, value in env.items():
         monkeypatch.setenv(name, value)
+    out_path = tmp_path / "out.json"
+    options = {
+        "profile": ["--cv", str(SAMPLE_CV), "--out", str(out_path)],
+        "match": ["--profile", str(write_profile(tmp_path)), REQUEST],
+    }[command]
 
-    assert cli.main(["--cv", str(SAMPLE_CV), *argv, REQUEST]) == 2
+    assert cli.main([command, *argv, *options]) == 2
     assert expected in capsys.readouterr().err
+    assert not out_path.exists()
 
 
-# 4. Pieces
+def test_old_form_is_rejected(capsys: pytest.CaptureFixture[str]) -> None:
+    assert exit_code(["--cv", str(SAMPLE_CV), REQUEST]) == 2
+    assert "argument COMMAND: invalid choice:" in capsys.readouterr().err
+
+
+def test_a_command_is_required(capsys: pytest.CaptureFixture[str]) -> None:
+    assert exit_code([]) == 2
+    assert "the following arguments are required: COMMAND" in (capsys.readouterr().err)
+
+
+@pytest.mark.parametrize(
+    ("argv", "expected"),
+    [
+        pytest.param(
+            ["--help"],
+            (
+                "profile make a profile from your CV",
+                "match find jobs that match your profile",
+            ),
+            id="main",
+        ),
+        pytest.param(
+            ["profile", "--help"],
+            (
+                "Only this command sends the CV to the model.",
+                "CV as .md, .txt, .pdf or .docx, at most 8,000 characters of text",
+                "where to save the profile (default: data/profile.json)",
+                "replace an existing profile, which may hold your edits",
+            ),
+            id="profile",
+        ),
+        pytest.param(
+            ["match", "--help"],
+            (
+                "profile from 'job-match profile' (default: data/profile.json)",
+                "(default: the profile's search terms in its city)",
+                "print JSON",
+            ),
+            id="match",
+        ),
+    ],
+)
+def test_help(
+    capsys: pytest.CaptureFixture[str], argv: list[str], expected: tuple[str, ...]
+) -> None:
+    assert exit_code(argv) == 0
+    # argparse wraps the help text; compare it with single spaces.
+    help_text = " ".join(capsys.readouterr().out.split())
+    for text in expected:
+        assert text in help_text
+
+
+# 7. Pieces
 
 
 def test_real_factories(monkeypatch: pytest.MonkeyPatch) -> None:
     for name in ENV_VARS:
         monkeypatch.delenv(name, raising=False)
-    model = cli._make_model("granite4.1:3b")
+    model = cli._make_model("granite4.1:3b", 1024)
     client = cli._make_client()
     assert isinstance(model, OllamaChat)
     assert isinstance(client, JobsucheClient)
@@ -442,6 +805,37 @@ def test_real_factories(monkeypatch: pytest.MonkeyPatch) -> None:
         await client.aclose()
 
     asyncio.run(close())
+
+
+def test_profile_command_sends_num_predict(
+    tmp_path: Path,
+    load_fixture: Loader,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    """The real factory: the profile call goes out with num_predict 1024."""
+    for name in ENV_VARS:
+        monkeypatch.delenv(name, raising=False)
+    # Any: the raw request JSON.
+    bodies: list[dict[str, Any]] = []
+
+    def ollama(request: httpx.Request) -> httpx.Response:
+        bodies.append(json.loads(request.content))
+        return httpx.Response(503)
+
+    real_from_env = OllamaChat.from_env
+
+    def from_env(*, model: str | None, num_predict: int) -> OllamaChat:
+        return real_from_env(
+            model=model, num_predict=num_predict, transport=httpx.MockTransport(ollama)
+        )
+
+    monkeypatch.setattr(OllamaChat, "from_env", staticmethod(from_env))
+    out_path = tmp_path / "profile.json"
+
+    assert cli.main(["profile", "--cv", str(SAMPLE_CV), "--out", str(out_path)]) == 1
+    assert [body["options"]["num_predict"] for body in bodies] == [1024]
+    assert not out_path.exists()
 
 
 def test_format_event_lines() -> None:

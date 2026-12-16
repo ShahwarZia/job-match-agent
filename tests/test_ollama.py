@@ -462,10 +462,11 @@ async def test_from_env_defaults(
     assert str(requests[0].url) == "http://127.0.0.1:11434/api/chat"
     assert body["model"] == "llama3.2:3b"
     assert body["options"]["num_ctx"] == 8192
+    assert body["options"]["num_predict"] == 512
     assert "think" not in body
 
 
-async def test_from_env_model_argument_overrides_variable(
+async def test_from_env_arguments_override_defaults(
     load_fixture: Loader, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     monkeypatch.setenv("OLLAMA_MODEL", "qwen3.5:4b")
@@ -479,10 +480,14 @@ async def test_from_env_model_argument_overrides_variable(
         return handler(request)
 
     transport = httpx.MockTransport(record)
-    async with OllamaChat.from_env(model="granite4.1:3b", transport=transport) as chat:
+    async with OllamaChat.from_env(
+        model="granite4.1:3b", num_predict=1024, transport=transport
+    ) as chat:
         await chat.chat([USER])
 
-    assert body_of(requests[0])["model"] == "granite4.1:3b"
+    body = body_of(requests[0])
+    assert body["model"] == "granite4.1:3b"
+    assert body["options"]["num_predict"] == 1024
 
 
 @pytest.mark.parametrize(("raw", "think"), [("true", True), ("false", False)])
