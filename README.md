@@ -24,24 +24,9 @@ This is how one rated job looks in the terminal (the job is invented):
 
 ## How a run works
 
-```mermaid
-flowchart TD
-    CLI["job-match match"] -->|"profile, optional request"| RUN["run_match"]
-    RUN -->|"no request"| PS["Profile mode: searches built in code"]
-    RUN -->|"free-text request"| GA["Request mode: gather agent"]
-    GA <-->|"prompt / search_jobs calls"| LLM[("Ollama model")]
-    GA -->|"job title, place"| BA[("BA job board")]
-    PS -->|"search terms, city"| BA
-    BA -->|"jobs found"| F["Fetch every ad found, up to a cap"]
-    F <-->|"ref / full ad"| BA
-    F -->|"ad texts"| P["Pre-score and language check, in code"]
-    P -->|"top K ads"| R["Rate, then check the reply in code"]
-    R <-->|"profile and one ad / fit, skills, reason"| LLM
-    R -->|"checked ratings"| O["Order by fit, then pre-score"]
-    O -->|"job blocks or JSON"| CLI
-```
+![One match run: purple boxes are our code, green boxes the model, the grey box the BA job board; green arrows are the hand-offs between code and model](docs/how-a-run-works.svg)
 
-The model does two things: it turns a free-text request into searches, and it rates one ad per call. Code does the rest. A run fetches at most 30 ads, rates the best 5 by default, and starts nothing new once its time budget of 600 seconds is spent ([`limits.py`](src/job_match_agent/pipeline/limits.py)).
+The model does two things, shown by the green arrows: in request mode it turns the request into `search_jobs` tool calls, which our code runs, and it rates one ad per call, whose reply our code checks. Code does everything else, and the model never calls anything itself. A run fetches at most 30 ads, rates the best 5 by default, and starts nothing new once its time budget of 600 seconds is spent ([`limits.py`](src/job_match_agent/pipeline/limits.py)).
 
 ## Quick start
 

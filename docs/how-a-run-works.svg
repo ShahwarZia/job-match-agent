@@ -1,0 +1,114 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1170 880" role="img" aria-label="One match run: our code runs every step; the model only writes tool calls in request mode and rates one ad per call; the BA job board answers searches and ad requests." font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif">
+  <defs>
+    <marker id="g" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 1 L9 5 L0 9" fill="none" stroke="#8b949e" stroke-width="1.6"/></marker>
+    <marker id="m" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 1 L9 5 L0 9" fill="none" stroke="#2fa37a" stroke-width="1.6"/></marker>
+  </defs>
+
+  <!-- legend -->
+  <g font-size="13" fill="#8b949e">
+    <rect x="20" y="32" width="14" height="14" rx="3" fill="#3c3489" stroke="#7f77dd"/><text x="42" y="44">our code</text>
+    <rect x="20" y="54" width="14" height="14" rx="3" fill="#1d4d3c" stroke="#4fae8a"/><text x="42" y="66">model (Ollama, local)</text>
+    <rect x="20" y="76" width="14" height="14" rx="3" fill="#3a3f47" stroke="#8b949e"/><text x="42" y="88">BA job board</text>
+  </g>
+
+  <!-- boxes: our code -->
+  <g fill="#3c3489" stroke="#7f77dd" stroke-width="1.2">
+    <rect x="320" y="30" width="230" height="64" rx="8"/>
+    <rect x="320" y="150" width="230" height="64" rx="8"/>
+    <rect x="660" y="150" width="200" height="64" rx="8"/>
+    <rect x="320" y="280" width="540" height="64" rx="8"/>
+    <rect x="320" y="390" width="540" height="64" rx="8"/>
+    <rect x="320" y="500" width="230" height="64" rx="8"/>
+    <rect x="320" y="620" width="230" height="64" rx="8"/>
+    <rect x="320" y="740" width="230" height="64" rx="8"/>
+  </g>
+  <!-- boxes: model -->
+  <g fill="#1d4d3c" stroke="#4fae8a" stroke-width="1.2">
+    <rect x="20" y="150" width="190" height="64" rx="8"/>
+    <rect x="20" y="500" width="190" height="184" rx="8"/>
+  </g>
+  <!-- box: BA -->
+  <rect x="970" y="150" width="180" height="194" rx="8" fill="#3a3f47" stroke="#8b949e" stroke-width="1.2"/>
+
+  <!-- box titles -->
+  <g font-size="15" font-weight="600" fill="#ffffff" text-anchor="middle">
+    <text x="435" y="57">job-match match</text>
+    <text x="435" y="177">Agent loop</text>
+    <text x="760" y="177">Search</text>
+    <text x="590" y="307">Fetch every ad found</text>
+    <text x="590" y="417">Pre-score and language check</text>
+    <text x="435" y="527">Rate the top 5</text>
+    <text x="435" y="647">Check the reply</text>
+    <text x="435" y="767">Order and print</text>
+    <text x="115" y="177">Model</text>
+    <text x="115" y="587">Model</text>
+    <text x="1060" y="242">BA job board</text>
+  </g>
+  <!-- box subtitles -->
+  <g font-size="12.5" text-anchor="middle">
+    <g fill="#c9c5f5">
+      <text x="435" y="77">your profile, optional request</text>
+      <text x="435" y="197">gather, request mode only</text>
+      <text x="760" y="197">in code, both modes</text>
+      <text x="590" y="327">at most 30 ads, no model</text>
+      <text x="590" y="437">skills and language levels read from the text, no model</text>
+      <text x="435" y="547">one model call per ad</text>
+      <text x="435" y="667">drop invented skills, flag "?"</text>
+      <text x="435" y="787">by fit, then pre-score</text>
+    </g>
+    <g fill="#a6dcc6">
+      <text x="115" y="197">only writes tool calls</text>
+      <text x="115" y="607">judges one ad at a time</text>
+    </g>
+    <text x="1060" y="262" fill="#c9d1d9">HTTP API</text>
+  </g>
+
+  <!-- arrows between code and the model: green -->
+  <g stroke="#2fa37a" stroke-width="2" fill="none" marker-end="url(#m)">
+    <line x1="320" y1="170" x2="212" y2="170"/>
+    <line x1="210" y1="196" x2="318" y2="196"/>
+    <line x1="320" y1="532" x2="212" y2="532"/>
+    <line x1="210" y1="652" x2="318" y2="652"/>
+  </g>
+  <g font-size="12" fill="#2fa37a" text-anchor="middle">
+    <text x="265" y="162">request, profile</text>
+    <text x="265" y="213">tool call</text>
+    <text x="265" y="524">profile + one ad</text>
+    <text x="265" y="644">fit, skills, reason</text>
+  </g>
+
+  <!-- arrows within our code and to the BA: grey -->
+  <g stroke="#8b949e" stroke-width="1.4" fill="none" marker-end="url(#g)">
+    <line x1="435" y1="94" x2="435" y2="148"/>
+    <path d="M550 62 H760 V148"/>
+    <line x1="550" y1="170" x2="658" y2="170"/>
+    <line x1="660" y1="196" x2="552" y2="196"/>
+    <line x1="860" y1="170" x2="968" y2="170"/>
+    <line x1="970" y1="196" x2="862" y2="196"/>
+    <line x1="760" y1="214" x2="760" y2="278"/>
+    <line x1="860" y1="300" x2="968" y2="300"/>
+    <line x1="970" y1="326" x2="862" y2="326"/>
+    <line x1="590" y1="344" x2="590" y2="388"/>
+    <line x1="435" y1="454" x2="435" y2="498"/>
+    <path d="M550 652 H610 V532 H552"/>
+    <line x1="435" y1="684" x2="435" y2="738"/>
+    <line x1="435" y1="804" x2="435" y2="838"/>
+  </g>
+  <g font-size="12" fill="#8b949e">
+    <text x="443" y="126">a request</text>
+    <text x="655" y="54" text-anchor="middle">no request: the profile's terms</text>
+    <text x="605" y="162" text-anchor="middle">search_jobs</text>
+    <text x="605" y="213" text-anchor="middle">jobs found</text>
+    <text x="915" y="162" text-anchor="middle">search</text>
+    <text x="915" y="213" text-anchor="middle">jobs found</text>
+    <text x="768" y="251">every job found</text>
+    <text x="915" y="292" text-anchor="middle">ref</text>
+    <text x="915" y="343" text-anchor="middle">full ad</text>
+    <text x="598" y="371">ad texts</text>
+    <text x="443" y="481">top 5 by pre-score</text>
+    <text x="618" y="596">next ad</text>
+    <text x="443" y="716">checked ratings</text>
+    <text x="435" y="860" text-anchor="middle">job blocks or JSON</text>
+    <text x="435" y="252" text-anchor="middle" font-style="italic">loops: at most 3 model calls, 2 searches</text>
+  </g>
+</svg>
