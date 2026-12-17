@@ -25,7 +25,11 @@ from job_match_agent.llm.chat import (
 )
 
 DEFAULT_BASE_URL = "http://127.0.0.1:11434"
-DEFAULT_MODEL = "llama3.2:3b"
+DEFAULT_MODEL = "qwen3.5:4b"  # rated best, see evals/rating/results.md
+# Sent to every model. With "think" left out, Ollama turns thinking on for
+# models that can think; false is accepted by those that cannot, and only true
+# is refused (HTTP 400; read in Ollama's server/routes.go, 0.40.23).
+DEFAULT_THINK = False
 DEFAULT_NUM_CTX = 8192
 CHAT_PATH = "/api/chat"
 # Start of Ollama's HTTP 400 error text when the prompt exceeds num_ctx and
@@ -129,10 +133,11 @@ class OllamaChat:
         """Build a client from ``OLLAMA_*`` environment variables.
 
         ``OLLAMA_BASE_URL`` (default ``http://127.0.0.1:11434``),
-        ``OLLAMA_MODEL`` (default ``llama3.2:3b``; ``model`` overrides it),
+        ``OLLAMA_MODEL`` (default ``qwen3.5:4b``; ``model`` overrides it),
         ``OLLAMA_NUM_CTX`` (default 8192) and ``OLLAMA_THINK`` (``true`` or
-        ``false``; unset leaves ``think`` out of the request). ``num_predict``
-        is the caller's: it depends on the reply, not on the machine.
+        ``false``, the default for every model; ``true`` fails for a model
+        without a thinking mode). ``num_predict`` is the caller's: it depends
+        on the reply, not on the machine.
         """
         if model is None:
             model = os.environ.get("OLLAMA_MODEL", DEFAULT_MODEL)
@@ -141,7 +146,7 @@ class OllamaChat:
             base_url=os.environ.get("OLLAMA_BASE_URL", DEFAULT_BASE_URL),
             num_ctx=_int_from_env("OLLAMA_NUM_CTX", DEFAULT_NUM_CTX),
             num_predict=num_predict,
-            think=_bool_from_env("OLLAMA_THINK"),
+            think=_bool_from_env("OLLAMA_THINK", DEFAULT_THINK),
             transport=transport,
         )
 
@@ -313,10 +318,10 @@ def _int_from_env(name: str, default: int) -> int:
         raise ValueError(f"{name} must be an integer, got {raw!r}") from None
 
 
-def _bool_from_env(name: str) -> bool | None:
+def _bool_from_env(name: str, default: bool) -> bool:
     raw = os.environ.get(name)
     if raw is None:
-        return None
+        return default
     if raw == "true":
         return True
     if raw == "false":

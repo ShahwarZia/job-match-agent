@@ -451,7 +451,7 @@ async def test_from_env_defaults(
     for name in ENV_VARS:
         monkeypatch.delenv(name, raising=False)
     requests: list[httpx.Request] = []
-    handler = replay_fixture(load_fixture, "tool_call_llama3.2-3b")
+    handler = replay_fixture(load_fixture, "tool_call_qwen3.5-4b")
 
     def record(request: httpx.Request) -> httpx.Response:
         requests.append(request)
@@ -462,10 +462,10 @@ async def test_from_env_defaults(
 
     body = body_of(requests[0])
     assert str(requests[0].url) == "http://127.0.0.1:11434/api/chat"
-    assert body["model"] == "llama3.2:3b"
+    assert body["model"] == "qwen3.5:4b"
     assert body["options"]["num_ctx"] == 8192
     assert body["options"]["num_predict"] == 512
-    assert "think" not in body
+    assert body["think"] is False
 
 
 async def test_from_env_arguments_override_defaults(
@@ -490,6 +490,7 @@ async def test_from_env_arguments_override_defaults(
     body = body_of(requests[0])
     assert body["model"] == "granite4.1:3b"
     assert body["options"]["num_predict"] == 1024
+    assert body["think"] is False  # also for a model that cannot think
 
 
 @pytest.mark.parametrize(("raw", "think"), [("true", True), ("false", False)])

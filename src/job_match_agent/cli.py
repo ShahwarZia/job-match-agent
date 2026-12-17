@@ -29,7 +29,12 @@ from jobsuche_client import JobsucheClient
 
 from job_match_agent.cv import MAX_CV_CHARS, CvError, read_cv
 from job_match_agent.llm.chat import ReplyCutOffError
-from job_match_agent.llm.ollama import ContextOverflowError, OllamaChat, OllamaError
+from job_match_agent.llm.ollama import (
+    DEFAULT_MODEL,
+    ContextOverflowError,
+    OllamaChat,
+    OllamaError,
+)
 from job_match_agent.output import (
     format_event,
     format_extraction,
@@ -63,7 +68,7 @@ EXIT_RUNTIME = 1
 EXIT_USAGE = 2
 BA_TIMEOUT_S = 15.0
 DEFAULT_RATE = DEFAULT_MATCH_LIMITS.rate
-MODEL_HELP = "Ollama model (default: OLLAMA_MODEL or llama3.2:3b)"
+MODEL_HELP = f"Ollama model (default: OLLAMA_MODEL or {DEFAULT_MODEL})"
 
 
 @dataclass(frozen=True)
