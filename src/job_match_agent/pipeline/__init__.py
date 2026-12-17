@@ -25,7 +25,9 @@ from job_match_agent.pipeline.fetch import (
 from job_match_agent.pipeline.filters import (
     NO_FILTERS,
     MatchFilters,
+    MinFit,
     has_required_gap,
+    is_below_fit,
 )
 from job_match_agent.pipeline.limits import (
     DEFAULT_MATCH_LIMITS,
@@ -94,6 +96,7 @@ __all__ = [
     "MatchFilters",
     "MatchLimits",
     "MatchResult",
+    "MinFit",
     "MissingCheck",
     "Mode",
     "Prescore",
@@ -117,6 +120,7 @@ __all__ = [
     "fetch_ads",
     "found_refs",
     "has_required_gap",
+    "is_below_fit",
     "is_suspect",
     "matched_skills",
     "pick_refs",

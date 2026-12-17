@@ -466,6 +466,8 @@ def test_match_json_output(
         "rated": 1,
         "skipped": 0,
         "rating_stop": "done",
+        "min_fit": None,
+        "hidden_fit": 0,
     }
     [job] = result["jobs"]
     assert (job["ref"], job["employer"], job["fit"]) == (REF1, "Cs2 ITEC", "partial")
@@ -673,6 +675,45 @@ def test_hide_language_gaps(
     assert [check["verdict"] for check in hidden["languages"]] == ["gap", "ok"]
 
 
+@pytest.mark.parametrize("as_json", [False, True])
+def test_min_fit(
+    as_json: bool,
+    tmp_path: Path,
+    load_fixture: Loader,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    script: list[ChatResult | Exception] = [
+        rating_reply("partial", reason="Some overlap."),
+        rating_reply("strong", reason="Python matches."),
+    ]
+    patch(monkeypatch, script, ba_router(load_fixture))
+    argv = ["match", "--profile", str(write_profile(tmp_path)), "--rate", "2"]
+    argv += ["--min-fit", "strong"] + (["--json"] if as_json else [])
+
+    assert cli.main(argv) == 0
+    out, _ = capsys.readouterr()
+    if not as_json:
+        assert out.splitlines() == [
+            "found 25, read 25, rated 2, 1 hidden (fit below strong)",
+            "",
+            *job_block(1, "strong", "10001-1004060594-S", "Python matches."),
+        ]
+        return
+    result = json.loads(out)
+    assert (result["counts"]["min_fit"], result["counts"]["hidden_fit"]) == (
+        "strong",
+        1,
+    )
+    assert [job["fit"] for job in result["jobs"]] == ["strong"]
+    [hidden] = result["hidden_by_fit"]
+    assert (hidden["ref"], hidden["fit"], hidden["reason"]) == (
+        REF1,
+        "partial",
+        "Some overlap.",
+    )
+
+
 def test_every_rating_skipped(
     tmp_path: Path,
     load_fixture: Loader,
@@ -863,8 +904,18 @@ def test_rate_accepts_its_bounds(value: str) -> None:
         json=False,
         rate=5,
         hide_language_gaps=False,
+        min_fit=None,
         request=None,
     )
+
+
+@pytest.mark.parametrize("value", ["weak", "great", ""])
+def test_min_fit_is_partial_or_strong(
+    value: str, capsys: pytest.CaptureFixture[str]
+) -> None:
+    assert exit_code(["match", "--min-fit", value]) == 2
+    err = capsys.readouterr().err
+    assert f"argument --min-fit: invalid choice: {value!r}" in err
 
 
 # 6. Both commands

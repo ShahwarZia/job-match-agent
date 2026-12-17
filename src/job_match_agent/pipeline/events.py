@@ -8,6 +8,7 @@ from pydantic import Field
 from job_match_agent.agent.events import ModelCallEvent, StopEvent, ToolCallEvent
 from job_match_agent.base import _Frozen
 from job_match_agent.language.check import LanguageCheck
+from job_match_agent.pipeline.filters import MinFit
 from job_match_agent.pipeline.prescore import Prescore
 from job_match_agent.pipeline.rate import CallStats, Fit, RatedJob
 
@@ -121,6 +122,8 @@ class Counts(_Frozen):
     rated: int
     skipped: int
     rating_stop: RatingStop
+    min_fit: MinFit | None  # the minimum fit asked for
+    hidden_fit: int  # rated jobs hidden for a fit below min_fit
 
 
 class UnratedJob(_Frozen):
@@ -142,5 +145,6 @@ class MatchResult(_Frozen):
     jobs: tuple[RatedJob, ...]  # by fit, then pre-score
     unrated: tuple[UnratedJob, ...]  # could have been rated; by pre-score
     hidden: tuple[UnratedJob, ...]  # required language gap; by pre-score
+    hidden_by_fit: tuple[RatedJob, ...]  # below min_fit; in the order of jobs
     events: tuple[MatchEvent, ...]
     duration_s: float

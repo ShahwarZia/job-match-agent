@@ -166,6 +166,8 @@ def _counts(**changes: Any) -> Counts:
         "rated": 5,
         "skipped": 0,
         "rating_stop": "done",
+        "min_fit": None,
+        "hidden_fit": 0,
     }
     return Counts.model_validate(base | changes)
 
@@ -195,6 +197,20 @@ def _counts(**changes: Any) -> Counts:
         (
             {"found": 29, "read": 29, "hidden_language": 18},
             "found 29, read 29, 18 hidden (language gap), rated 5",
+        ),
+        (
+            {"min_fit": "partial", "hidden_fit": 2},
+            "found 24, read 24, rated 5, 2 hidden (fit below partial)",
+        ),
+        ({"min_fit": "strong"}, "found 24, read 24, rated 5"),
+        (
+            {
+                "rated": 3,
+                "rating_stop": "time_budget",
+                "min_fit": "strong",
+                "hidden_fit": 1,
+            },
+            "found 24, read 24, rated 3 of 5, time budget, 1 hidden (fit below strong)",
         ),
         (
             {"read": 23, "failed": 1, "hidden_language": 3},
@@ -233,7 +249,13 @@ def _item(
 
 def _result(counts: Counts, jobs: tuple[RatedJob, ...]) -> MatchResult:
     return MatchResult(
-        counts=counts, jobs=jobs, unrated=(), hidden=(), events=(), duration_s=1.0
+        counts=counts,
+        jobs=jobs,
+        unrated=(),
+        hidden=(),
+        hidden_by_fit=(),
+        events=(),
+        duration_s=1.0,
     )
 
 
@@ -252,6 +274,11 @@ def test_format_result() -> None:
     assert output.format_result(_result(all_hidden, ())) == (
         "found 24, read 24, 24 hidden (language gap), rated 0\n\n"
         "Every ad read has a language gap, so no job was rated."
+    )
+    below = _counts(min_fit="partial", hidden_fit=5)
+    assert output.format_result(_result(below, ())) == (
+        "found 24, read 24, rated 5, 5 hidden (fit below partial)\n\n"
+        "No rated job is at least partial."
     )
 
 

@@ -10,7 +10,8 @@
    ads with a required language gap leave the pool here.
 4. Rate the top ``rate`` ads of the pool by pre-score, one model call each,
    while the time budget allows another call as long as the last one.
-5. Order: fit (strong, partial, weak), then pre-score.
+5. Order: fit (strong, partial, weak), then pre-score. With ``min_fit``,
+   rated jobs below it are hidden here, but never a suspect rating.
 """
 
 import time
@@ -39,7 +40,12 @@ from job_match_agent.pipeline.events import (
     UnratedJob,
 )
 from job_match_agent.pipeline.fetch import fetch_ads, found_refs, pick_refs
-from job_match_agent.pipeline.filters import NO_FILTERS, MatchFilters, has_required_gap
+from job_match_agent.pipeline.filters import (
+    NO_FILTERS,
+    MatchFilters,
+    has_required_gap,
+    is_below_fit,
+)
 from job_match_agent.pipeline.limits import DEFAULT_MATCH_LIMITS, MatchLimits
 from job_match_agent.pipeline.links import ba_link
 from job_match_agent.pipeline.prescore import Prescored, prescore_ads, top
@@ -161,9 +167,13 @@ async def run_match(
     )
 
     # 5. Order: fit, then pre-score (chosen is in pre-score order; sorted is
-    # stable).
-    jobs = sorted(rated, key=lambda job: FIT_ORDER[job.fit])
-    rated_refs = {job.ref for job in jobs}
+    # stable). With min_fit, jobs below it move to a list of their own.
+    jobs: list[RatedJob] = []
+    hidden_by_fit: list[RatedJob] = []
+    for job in sorted(rated, key=lambda job: FIT_ORDER[job.fit]):
+        below = filters.min_fit is not None and is_below_fit(job, filters.min_fit)
+        (hidden_by_fit if below else jobs).append(job)
+    rated_refs = {job.ref for job in rated}
     unrated = [
         _unrated(item, languages[item.ad.ref])
         for item in pool
@@ -179,15 +189,18 @@ async def run_match(
         not_read=len(fetched.not_read),
         hidden_language=len(hidden),
         to_rate=len(chosen),
-        rated=len(jobs),
+        rated=len(rated),
         skipped=skipped,
         rating_stop=rating_stop,
+        min_fit=filters.min_fit,
+        hidden_fit=len(hidden_by_fit),
     )
     return MatchResult(
         counts=counts,
         jobs=tuple(jobs),
         unrated=tuple(unrated),
         hidden=tuple(_unrated(item, languages[item.ad.ref]) for item in hidden),
+        hidden_by_fit=tuple(hidden_by_fit),
         events=tuple(events),
         duration_s=budget.elapsed(),
     )

@@ -84,8 +84,10 @@ def format_result(result: MatchResult) -> str:
         body = NOTHING_READ
     elif counts.hidden_language == counts.read:
         body = ALL_HIDDEN
-    elif not result.jobs:
+    elif not counts.rated:
         body = NOTHING_RATED
+    elif not result.jobs:
+        body = f"No rated job is at least {counts.min_fit}."
     else:
         body = format_jobs(result.jobs)
     return f"{format_counts(counts)}\n\n{body}"
@@ -109,6 +111,8 @@ def format_counts(counts: Counts) -> str:
         rated += f" ({counts.skipped} skipped)"
     if counts.rating_stop == "time_budget":
         rated += ", time budget"
+    if counts.hidden_fit:
+        rated += f", {counts.hidden_fit} hidden (fit below {counts.min_fit})"
     return f"found {counts.found}, {read}, {rated}"
 
 

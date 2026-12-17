@@ -149,7 +149,10 @@ async def test_profile_mode_runs_every_step_in_code_but_the_ratings() -> None:
         "rated": 3,
         "skipped": 0,
         "rating_stop": "done",
+        "min_fit": None,
+        "hidden_fit": 0,
     }
+    assert result.hidden_by_fit == ()
     assert [type(e) for e in events] == [
         SearchEvent,
         SearchEvent,
@@ -249,6 +252,28 @@ async def test_without_the_filter_nothing_is_hidden() -> None:
     assert result.counts.hidden_language == 0
     assert not any(isinstance(event, LanguageFilterEvent) for event in events)
     assert "B1" in [job.ref for job in result.jobs]
+
+
+async def test_min_fit_hides_rated_jobs_but_never_a_suspect_one() -> None:
+    script: list[ChatResult | Exception] = [
+        rating_reply("partial"),  # A2
+        rating_reply("weak"),  # B1
+        # A1: profile skills listed as missing, so the rating is suspect.
+        rating_reply("weak", matched=[], missing=["Python", "Django"]),
+    ]
+    result, _, _ = await _run(script, filters=MatchFilters(min_fit="partial"))
+    assert [(job.ref, job.fit) for job in result.jobs] == [
+        ("A2", "partial"),
+        ("A1", "weak"),
+    ]
+    assert result.jobs[1].rating_suspect
+    # The hidden job keeps its whole rating and is not listed as unrated.
+    [hidden] = result.hidden_by_fit
+    assert (hidden.ref, hidden.fit, hidden.reason) == ("B1", "weak", "Good match.")
+    assert [check.language for check in hidden.languages] == ["German"]
+    assert [job.ref for job in result.unrated] == ["B2"]
+    counts = result.counts
+    assert (counts.rated, counts.min_fit, counts.hidden_fit) == (3, "partial", 1)
 
 
 async def test_request_mode_searches_with_the_agent() -> None:
