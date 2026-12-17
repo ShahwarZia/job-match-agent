@@ -10,7 +10,7 @@ jobsuche-client and a local Ollama model.
 - Type check: `uv run mypy src tests scripts`
 - Tests: `uv run pytest`
 - Coverage: `uv run pytest --cov=job_match_agent --cov-branch --cov-report=term-missing --cov-fail-under=100`
-- Run (needs Ollama and the BA API; I run it myself): `uv run job-match match --profile samples/profile_sample.json "Python developer near Kiel"`
+- Run (needs Ollama and the BA API; I run it myself): profile mode `uv run job-match match --profile samples/profile_sample.json`, request mode `uv run job-match match --profile samples/profile_sample.json "Python developer near Kiel"`.
 - Extract a profile (needs Ollama; I run it myself): `uv run job-match profile --cv samples/cv_sample.md --out data/sample_profile.json`. Never `data/profile.json`: that is my real profile.
 - Measure the language parser: `uv run python scripts/measure_language.py --set dev`. Claude runs it with `--set dev` only; `--set holdout` is mine.
 - Check a label file: `uv run python scripts/check_labels.py tests/fixtures/language/dev.json`. Claude runs it on `dev.json` only.
@@ -32,26 +32,35 @@ jobsuche-client and a local Ollama model.
 - Change neither without asking.
 
 ## Layout
-One responsibility per file, under `src/job_match_agent/`. Each folder's `__init__.py` re-exports its public names (`from job_match_agent.agent import run_agent`); code inside `src/` imports from the defining module, tests from the package.
+One responsibility per file, under `src/job_match_agent/`. Each folder's `__init__.py` re-exports its public names (`from job_match_agent.pipeline import run_match`); code inside `src/` imports from the defining module, tests from the package.
 - `cli.py`: the `profile` and `match` commands only: read arguments, wire objects, print.
-- `base.py`: `_Frozen`, the base of the agent's limits, events and report items, and of the language checks.
+- `base.py`: `_Frozen`, the base of the limits, events and results of a match run, and of the language checks.
+- `board.py`: `JobBoard`, the protocol for the BA's `search` and `details`; `JobsucheClient` satisfies it, tests pass `FakeBoard`.
+- `budget.py`: `Budget`, the run's clock and time budget, shared by the agent and the pipeline.
+- `text.py`: `normalize` and whole-phrase matching (`phrase_pattern`, `PhraseMatcher`), for the profile check, the pre-score and the rating checks.
 - `cv.py`: `read_cv` and `clean_text`.
 - `schema.py`: shared schema helpers (`model_schema`, `strip_titles`, `compact_errors`).
 - `llm/chat.py`: message types, `ToolSpec`, `ChatResult`, the `ChatModel` contract, `ReplyCutOffError`.
 - `llm/ollama.py`: `OllamaChat`, `OllamaError`, `ContextOverflowError`.
-- `tools/jobs.py`: `JobTools`: the two tools, their specs, per-run limits and `dispatch`.
-- `tools/args.py`: tool names, argument models with their length limits, argument validation.
-- `tools/notes.py`: the repeat notes and the next-step hint (`next_steps`).
+- `tools/search.py`: `SearchTools`: the one tool `search_jobs`, its spec, limit and `dispatch`.
+- `tools/args.py`: the tool name, `SearchJobsArgs` with its length limits, argument validation.
+- `tools/notes.py`: the repeat note and the next-step hint (`search_next_steps`).
 - `tools/results.py`: result texts: compact JSON, `is_error_result`, BA error texts, `first_city`.
 - `profile/model.py`: `Profile`, `ProfileDraft`, `Bounds`, `Dropped`, `ProfileError`.
 - `profile/extract.py`: the extraction prompt, `profile_schema` and `extract_profile`.
-- `profile/check.py`: `check_profile` and `normalize`.
+- `profile/check.py`: `check_profile` and `CvText`.
 - `profile/store.py`: `save_profile`, `load_profile`, `check_can_save`.
-- `agent/loop.py`: `run_agent`, which reads as the run's steps, and `_run_tool_calls`.
-- `agent/prompts.py`: the system message, `profile_text`, `TOOL_REMINDER` with `add_reminder`/`drop_reminder`, the report prompt, `default_request`.
-- `agent/report.py`: report bounds, `report_schema`, the draft and item types, `parse_report`, the fact check `_check_facts`, `AgentError`.
-- `agent/events.py`: the event types and `AgentResult`.
-- `agent/limits.py`: `AgentLimits`, `DEFAULT_LIMITS`, `report_reserve_reached`.
+- `agent/loop.py`: `gather`, request mode's search loop, and `_run_tool_calls`.
+- `agent/prompts.py`: the gather system message, `TOOL_REMINDER` with `add_reminder`, `profile_text`.
+- `agent/events.py`: the model call, tool call and stop events (`GatherEvent`), `StopReason`.
+- `agent/limits.py`: `AgentLimits` (model calls, tool reminder).
+- `pipeline/run.py`: `run_match`, which reads as the run's steps.
+- `pipeline/search.py`: profile mode's searches (`profile_searches`, `run_searches`).
+- `pipeline/fetch.py`: `pick_refs` (round-robin, cap), `found_refs`, `fetch_ads`.
+- `pipeline/prescore.py`: `Prescore`, `prescore_ads`, `top`, `ad_text`.
+- `pipeline/rate.py`: rating bounds, `rating_schema`, the system and job prompts, `rate_job`, the checks, `RatedJob`.
+- `pipeline/events.py`: the run's events (`MatchEvent`), `Counts`, `UnratedJob`, `MatchResult`.
+- `pipeline/limits.py`: `MatchLimits`, `DEFAULT_MATCH_LIMITS`, `MAX_RATE`.
 - `language/names.py`: the 15 languages, their German stems and English names, `broad_languages`, `language_from_name`.
 - `language/levels.py`: CEFR levels, the wording table, `level_from_text`.
 - `language/sentences.py`: `split_sentences`.
@@ -60,7 +69,7 @@ One responsibility per file, under `src/job_match_agent/`. Each folder's `__init
 - `language/ad.py`: binding levels to groups, clauses, merging; `sentence_requirements`, `ad_requirements`.
 - `language/check.py`: `LanguageCheck`, `profile_levels`, `verdict`, `check_languages`.
 - `language/dataset.py`: the label file format and `load_labels`, collection (`collect`, the personal-data filter, `is_holdout`), scoring (`score`, `measure`, `tally`).
-- `language/` never imports from `agent/` or `tools/`; `agent/` imports from it.
+- `language/` never imports from `agent/`, `tools/` or `pipeline/`. `agent/` never imports from `pipeline/`; `pipeline/` imports from all of them.
 
 ## Ollama
 - Ollama 0.40.x runs on Windows, CPU only. From WSL it is at `http://127.0.0.1:11434`.
@@ -90,38 +99,48 @@ One responsibility per file, under `src/job_match_agent/`. Each folder's `__init
 - Fixtures: `scripts/make_cv_fixtures.py` writes `tests/fixtures/cv/` (one- and two-column PDFs, a two-column DOCX, a PDF without text, a password-protected PDF) from the fictional Alex Muster, with umlauts. Regenerating gives byte-identical files with the locked versions (reportlab invariant mode, fixed DOCX core properties and zip times). It is offline and fictional, so Claude may run it. Never edit these fixtures by hand.
 - mammoth ships no type hints: a mypy override for that module only. reportlab is checked through `types-reportlab`.
 
-## Job tools
-- Two tools: `search_jobs(what, where, radius_km)` and `get_job_details(ref)`, run by `JobTools` in `tools/jobs.py`.
-- Each tool description states its per-run limit from the `JobTools` settings ("At most 2 calls per run."). Never put the calls left into a description: the specs must stay the same in every call, or the cached prompt prefix breaks for models that put tools into the system block.
-- Privacy: the length limits (`what` ≤ 80, `where` ≤ 60 characters, in `tools/args.py`) keep CV text out of BA queries. Do not loosen them without asking.
-- Per run: 2 searches, 4 details, 10 results per search, descriptions cut to 1,500 characters. Failed BA calls count toward the limits; invalid arguments and repeats do not.
-- Unknown arguments are ignored with a "Note: ..." line; every other expected problem becomes an "Error: ..." tool result. Unexpected exceptions propagate.
-- Repeats cost no BA call and no slot. A `search_jobs` call that matches an earlier successful search (`what` and `where` casefolded with whitespace collapsed, `radius_km` as validated), or a `get_job_details` call for a ref already fetched, gets a "Note: ..." that its result was returned earlier. A search that failed at the BA is not remembered, so trying it again reaches the BA and counts. `repeated_calls` counts repeats.
-- Next steps (`tools/notes.py`; `JobTools._next_steps` passes its counters to `next_steps`): both repeat notes and both limit errors end with the calls still possible, on the same line. While detail slots remain: up to 5 refs never requested, in first-seen order. While search and detail slots both remain: "search with other words". Always: "or reply without a tool call". With neither option, one sentence says nothing more can be fetched in this run. A ref counts as requested where its details call is counted, so a ref whose call failed is not listed. Keep these texts short: they cost prompt tokens in every later call.
-- Facts for the report and the language check come from `JobTools.details`, never from the model's output.
+## Match run
+- Hybrid: the model works only where judgment helps (turning a request into searches, rating one job); code does everything else. Live runs of the old agent read 2 to 3 of 10+ jobs found, put the city into the search term, rated a Java job strong for a Python profile and credited an ad's own requirements to the CV.
+- `run_match` in `pipeline/run.py` takes a `Profile`, never the CV, and runs these steps:
+  1. Searches. Profile mode (no REQUEST): code searches the first 4 search terms as stored (German first), each with the profile's city and `radius_km`, 25 results each; no model call; it needs a city. Request mode: `gather` (see "Request mode").
+  2. Fetch every ad found (`pipeline/fetch.py`): refs deduplicated, at most 30, taken round-robin across the searches (the first of each, then the second of each, ...) so one search term cannot fill the cap; one after another; a failure is counted by its ref, never retried beyond the client's own retries. Descriptions stay untrimmed.
+  3. Pre-score every ad (`pipeline/prescore.py`): the profile skills that occur in title plus description as whole phrases (`text.py`, the profile check's `normalize` and lookarounds), each counted once; the score is the number of hits. The language check runs on every fetched ad.
+  4. Rate the top N by pre-score (ties keep the round-robin BA order), one model call each (see "Rating"); N from `--rate`, 1 to 10, default 5.
+  5. Order: fit (strong, partial, weak), then pre-score.
+- Limits (`MatchLimits`): a 600 s time budget for the whole run (`Budget`), 4 profile searches, 25 results per search, 30 ads, `rate` 5; request mode 3 model calls, 2 searches, 10 results shown to the model. Every step checks the budget before it starts something new: searches and fetches stop when it is spent (ads left are counted as not read), and a rating starts only while the time left is more than the last rating call took, so a run ends at most one call past its budget. When rating stops early, the jobs rated so far are reported with the stop reason.
+- Expected time of a default profile-mode run on the CPU, estimated from the timings under "Ollama", not measured: model load about 10 s; searches and 25 to 30 ad fetches 10 to 35 s (BA speed assumed at 0.3 to 1 s per call); 5 ratings at 25 to 40 s each (about 1,500 prompt tokens, of which the cached system message is about 400, and up to about 120 output tokens). In total about 150 to 240 s. Request mode adds 2 to 3 gather calls of 15 to 25 s. With `--rate 10` a run can reach the time budget.
+- BA failures never stop the run; the CLI fails only if every BA call of the run failed. `OllamaError` propagates. A rating reply that is cut off or invalid skips that job, never the run.
+- Events (`pipeline/events.py`, each with `elapsed_s`): search (profile mode), the gather events (request mode), fetch summary (found, picked, read, failed refs, not read), pre-score summary (ads, ads with a hit, best score, profile skills), one per rating call (index of count, ref, duration, prompt, cached and output tokens, fit), rating skipped (with the reason, never the reply text) and rating stop (time budget).
+- `MatchResult`: `counts` (mode, BA calls and errors, found, read, failed, not read, to rate, rated, skipped, rating stop), `jobs` (rated, ordered), `unrated` (every other fetched ad by pre-score, facts from code only: title, employer, city, pre-score, languages), `events`, `duration_s`.
 - `tests/fixtures/ba/` are byte-identical copies of jobsuche-client's recorded fixtures. Refresh them only by copying, never edit them.
 
-## Agent loop
-- `run_agent` in `agent/loop.py`. Limits (`agent/limits.py`): 6 model calls, the last one always the report call; a 600 s time budget, of which 120 s are reserved for the report.
-- `run_agent` takes a `Profile`, never the CV. Messages: one system message with the instructions and the profile, identical in every call so Ollama caches it; then the request as a user message.
-- The system message names the profile's search terms ("German first … Use one title per search."), the city with `radius_km` ("unless the request names another place"; without a city: "search where the request says"), and a `<profile>` block from `profile_text` (`agent/prompts.py`): lines Skills, Roles, Education and Languages, empty ones left out. Years read "2020 to 2022", "2022 to today", "until 2022" or "ongoing"; a language reads "German (B2)", or the name alone without a level.
-- The report prompt asks for fit "judged against the profile".
-- Gathering is a `for ... in range` loop. It stops with `model_done` (a reply without tool calls), `max_calls`, `time_budget` (only the report reserve is left) or `cut_off` (a reply hit `num_predict`). `time_budget` is checked by `report_reserve_reached`.
-- The system prompt asks for one short sentence and no tool call once the model has enough. Our code never uses that text, and a long reply costs a minute or more on CPU.
-- Before every further gathering call, one short user message reminds the model to call a tool or reply. llama3.2 needs it to see the tool list again. It is never sent before the report call. `add_reminder` adds it, `drop_reminder` removes it after a cut-off reply.
-- A cut-off gathering reply ends gathering, not the run: the trace shows the call with its stats, its tool calls are lost and never run, the reminder sent before it is removed, and the report is made from what was fetched. A cut-off report reply raises `ReplyCutOffError`.
-- The report covers exactly the fetched jobs. Its JSON schema (`report_schema` in `agent/report.py`) goes into `format` and into the prompt: `ref` is an `enum` of the fetched refs in fetch order, and the items array has `minItems` and `maxItems` equal to their number. Ollama turns `format` into a grammar, so the model can use only these refs (it could still repeat one). The prompt lists each job by ref and title.
-- Without fetched details there is no report call: a `report_skipped` event, no items and `AgentResult.report_skipped`.
-- Report bounds: at most `max_details` items, 5 skills of up to 20 characters per list, and a one-sentence reason of up to 100 characters, so the report fits `num_predict` 512. Longer values are cut in code, never rejected.
-- Facts from code (`_check_facts` in `agent/report.py`): only items whose ref is in `JobTools.details` survive. Title, employer and city come from the BA. Dropped refs are recorded, and so are fetched refs without a kept item (`refs_missing`). Items are sorted by fit (strong, partial, weak), keeping the model's order within each level.
-- Language check in code (step 4 of `run_agent`, after the facts): each kept item gets `ReportItem.languages` from `check_languages(profile.languages, JobTools.details[ref].description)`, on the untrimmed description. No model call, no event; `DraftItem`, `report_schema` and every prompt stay unchanged.
-- Every step emits a typed event (`agent/events.py`: model call, tool call, stop, report skipped, report) with `elapsed_s`. A model call event carries `cut_off`. A tool call event carries `error` and `repeat` (answered from an earlier result, set when `JobTools.repeated_calls` rose during the dispatch). `OllamaError` propagates; an invalid report raises `AgentError` (from `parse_report`) with messages that leave out input values.
+## Request mode
+- `gather` in `agent/loop.py`: the model turns the REQUEST into searches and nothing else; every job found is fetched and rated by the run afterwards. Limits (`AgentLimits`): 3 model calls; the run's `Budget`.
+- One tool, `search_jobs(what, where, radius_km)`, run by `SearchTools` in `tools/search.py`. A search asks the BA for 25 jobs and keeps all of them for the run (`SearchTools.results`); the model sees the first 10 as `{total, jobs: [{title, employer, city}]}`, without refs, which it no longer needs. At most 2 searches per run.
+- The tool description states the limit from the settings ("At most 2 calls per run."). Never put the calls left into a description: the specs must stay the same in every call, or the cached prompt prefix breaks for models that put tools into the system block.
+- Privacy: the length limits (`what` ≤ 80, `where` ≤ 60 characters, in `tools/args.py`) keep CV text out of BA queries. Do not loosen them without asking.
+- `what` must not name the place: when `where` occurs in `what` as a whole phrase (normalized), the call gets "Error: what must not name the place. …" and reaches no BA. Live runs searched "Softwareentwickler Kiel".
+- Failed BA calls count toward the limit; invalid arguments and repeats do not. Unknown arguments are ignored with a "Note: ..." line; every other expected problem becomes an "Error: ..." tool result; an unknown tool (also `get_job_details`) is an error. Unexpected exceptions propagate.
+- Repeats cost no BA call and no slot: a search that matches an earlier successful one (`what` and `where` casefolded with whitespace collapsed, `radius_km` as validated) gets a "Note: ..." that its results were returned earlier. A search that failed at the BA is not remembered, so trying it again reaches the BA and counts. `repeated_calls` counts repeats.
+- Next steps (`search_next_steps` in `tools/notes.py`): the repeat note and the limit error end with "Next: search with other words, or reply without a tool call." while a search is left, else "No more searches are possible in this run, so reply without a tool call." Keep these texts short: they cost prompt tokens in every later call.
+- Messages: one system message (`gather_system_prompt`) with the instructions and the profile, identical in every call so Ollama caches it; then the request as a user message. It names the search terms as examples ("what: one job title or skill per search, never a place. German first, for example: …"), the place ("where: Kiel with radius_km 25, unless the request names another place"; without a city: "the place the request names"), and a `<profile>` block from `profile_text` (`agent/prompts.py`): lines Skills, Roles, Education and Languages, empty ones left out. Years read "2020 to 2022", "2022 to today", "until 2022" or "ongoing"; a language reads "German (B2)", or the name alone without a level. The same `profile_text` goes into the rating prompt.
+- The loop is `for ... in range`. It stops with `model_done` (a reply without tool calls), `max_calls`, `time_budget` (checked before every call) or `cut_off` (a reply hit `num_predict`: the trace shows the call with its stats, its tool calls are lost and never run, and the run goes on with the searches done). The prompt asks for one short sentence and no tool call once the searches cover the request; our code never uses that text.
+- Before every further call, one short user message (`TOOL_REMINDER`, added by `add_reminder`) reminds the model to call a tool or reply. llama3.2 needs it to see the tool list again.
+- Events (`agent/events.py`): model call (with `cut_off`), tool call (with `error` and `repeat`, set when `SearchTools.repeated_calls` rose during the dispatch), stop.
+
+## Rating
+- `rate_job` in `pipeline/rate.py`: one model call per job, without tools. The system message (`rating_system_prompt`) holds the instructions, the schema and `profile_text`; it is identical for every job of a run, so Ollama caches it. The user message (`rating_prompt`) holds only the job: title, employer, city ("not given" without one) and the description cut to 3,000 characters (with "…"). `format` gets the schema on every call.
+- The prompt: fit is strong if the profile covers the ad's main requirements, partial if some, weak if few; a job built on another main technology or trade than the profile's is weak, even with a similar title. matched_skills are profile skills the ad asks for, possibly named differently ("Projektmanagement" for "project management"); missing_skills are what the ad asks for and the profile lacks.
+- Schema (`rating_schema`, built by hand, flat): `fit` (strong, partial, weak); `matched_skills`, at most 5, each an `enum` of the profile's skills exactly as stored (repeats removed), so the model cannot name a skill the profile lacks; without profile skills an array with `maxItems` 0; `missing_skills`, at most 5 strings of up to 20 characters; `reason`, up to 160 characters (the grammar would cut mid-word at 100). All four required.
+- Bounds, so a reply fits `num_predict` 256 (`RATING_NUM_PREDICT`): the worst case (5 matched skills of 40 characters as stored, 5 missing of 20, a 160-character reason) is 557 characters of compact JSON, 630 pretty-printed, about 210 tokens at 3 characters per token (estimated, not measured; a test keeps it at most 256).
+- Facts from code: title, employer and city come from the BA; matched skills are kept only if they are profile skills, each once; a missing skill is cut to 20 characters and dropped unless it occurs in the title or ad text as a whole phrase (normalized) and is not a profile skill (normalized); the drops are counted per job (`missing_dropped`). The reason is cut to 100 characters at a word boundary, with "…".
+- A cut-off reply skips the job ("cut off at the token limit"); a reply that is not valid JSON for the draft skips it ("invalid reply: field: problem", without input values). Both carry the call's stats, never the reply text.
 - Never put Pydantic models with docstrings or `type` aliases into schemas the model reads: docstrings become descriptions and `type` aliases become `$defs`.
 
 ## Profile
-- `profile/`: data types in `model.py`, extraction in `extract.py`, the check in `check.py`, storage in `store.py`. How a match run uses the profile (`profile_text`, `default_request`) is in `agent/prompts.py`. The job seeker makes the profile once from the CV, reviews and edits it, and every match run uses it instead of the CV.
+- `profile/`: data types in `model.py`, extraction in `extract.py`, the check in `check.py`, storage in `store.py`. How a match run shows the profile to the model (`profile_text`) is in `agent/prompts.py`; profile mode searches its first search terms in its city (`pipeline/search.py`), and the pre-score and rating use its skills. The job seeker makes the profile once from the CV, reviews and edits it, and every match run uses it instead of the CV.
 - Model `Profile` (Pydantic, frozen, unknown fields are an error because they are likely typos in a hand edit): `version` (1), `search_terms` (1 or more; German first, then English titles; not checked against the CV), `city` (or null), `radius_km` (0 to 100; set by code to 25, never extracted), `skills`, `roles` (`title`, `start_year`, `end_year`; years 1900 to 2100, null end means ongoing, start not after end), `education`, `languages` (`language`, `level` as written in the CV or null; the language check maps the level text to CEFR, see "Language check"). Never a name, contact details, address, date of birth, nationality or employer.
-- Extraction (`profile/extract.py`): `extract_profile` makes one model call without tools. The system message holds the instructions and the cleaned CV; the user message holds the request and the schema. `profile_schema()` is built by hand, flat (no `$defs`), and also goes into `format`. The call runs with `PROFILE_NUM_PREDICT` 1024; match runs keep 512. The model's draft (`ProfileDraft`, unknown fields ignored) goes through the check. A cut-off reply raises `ReplyCutOffError`. A reply that is not valid JSON for the draft raises `ProfileError` "The model's profile is not valid: …", whose message leaves out input values. Neither error contains the reply text.
+- Extraction (`profile/extract.py`): `extract_profile` makes one model call without tools. The system message holds the instructions and the cleaned CV; the user message holds the request and the schema. `profile_schema()` is built by hand, flat (no `$defs`), and also goes into `format`. The call runs with `PROFILE_NUM_PREDICT` 1024; match runs use 256 (`RATING_NUM_PREDICT`). The model's draft (`ProfileDraft`, unknown fields ignored) goes through the check. A cut-off reply raises `ReplyCutOffError`. A reply that is not valid JSON for the draft raises `ProfileError` "The model's profile is not valid: …", whose message leaves out input values. Neither error contains the reply text.
 - Two sets of bounds (`Bounds`), count and characters per entry:
 
   | Field | Draft (`DRAFT_BOUNDS`) | Stored (`STORED_BOUNDS`) |
@@ -134,7 +153,7 @@ One responsibility per file, under `src/job_match_agent/`. Each folder's `__init
   | languages (name, level) | 4 × 20, 30 | 6 × 30, 40 |
 
   The draft bounds go into the schema and fit `num_predict` 1024: the pretty-printed worst case is 2,647 characters, about 880 tokens (estimated at 3 characters per token). The stored bounds limit hand edits: at most about 4,500 characters (1,500 tokens) of profile in a match prompt, less than the 8,000-character CV. A search term has at least 2 characters, like `search_jobs`' `what`.
-- Facts from code (`profile/check.py`): `check_profile` compares every CV-derived entry with the CV after `normalize`: NFKC, dash variants (‐ ‑ ‒ – — −) to "-", typographic quotes to straight ones, casefold, whitespace including line breaks collapsed. An entry must occur as a whole phrase: `(?<!\w)` and `(?!\w)` around the escaped phrase, not `\b`, so "C++", "C#" and ".NET" match. Years must occur in the CV as four-digit numbers. Roles are checked as whole items (title and both years), and so are languages (name and level).
+- Facts from code (`profile/check.py`): `check_profile` compares every CV-derived entry with the CV after `normalize` (`text.py`): NFKC, dash variants (‐ ‑ ‒ – — −) to "-", typographic quotes to straight ones, casefold, whitespace including line breaks collapsed. An entry must occur as a whole phrase: `(?<!\w)` and `(?!\w)` around the escaped phrase, not `\b`, so "C++", "C#" and ".NET" match. Years must occur in the CV as four-digit numbers. Roles are checked as whole items (title and both years), and so are languages (name and level).
 - Check order. Fields: search_terms, city, skills, roles, education, languages. Per entry: contact details ("@", "://", "www."), a legal form (search terms only), empty, too short, too long, not in the CV or a year problem, repeated, more than the count. Failing entries are dropped and listed as `dropped FIELD "VALUE": REASON`. The value is shown only for "not in the CV" and year problems, where it is the model's text; the other reasons may quote the CV, so they show no value. No search term left raises `ProfileError` "The model's profile has no usable search term".
 - The extraction prompt translates only `search_terms`. Role titles, language names and levels stay exactly as written in the CV, in the CV's language: a live run had the model translate role titles and language names into German, and the check dropped all of them.
 - Live runs also showed projects within a job listed as roles, employer and project names as search terms, and the mother tongue and lower degrees left out; the prompt now asks for employments with their years, job titles only, every language and every degree.
@@ -145,7 +164,7 @@ One responsibility per file, under `src/job_match_agent/`. Each folder's `__init
 - `samples/profile_sample.json` is written by hand for the fictional Alex Muster, in exactly the saved format; a test checks that its CV-derived entries pass the check against `samples/cv_sample.md`.
 
 ## Language check
-- For every job in the report, code decides whether the ad asks for a language level above the job seeker's. No model call. Filters on gaps and any effect on fit are not part of it.
+- For every fetched ad, rated or not, code decides whether the ad asks for a language level above the job seeker's (step 3 of the match run). No model call, no event; the rating schema and prompts stay unchanged. Filters on gaps and any effect on fit are not part of it.
 - Levels A1 < A2 < B1 < B2 < C1 < C2. The wording table (`WORDINGS` in `language/levels.py`) is an assumption, not an official mapping; adjective endings (e, en, er, es, em) count:
 
   | Level | Wordings |
@@ -184,18 +203,20 @@ One responsibility per file, under `src/job_match_agent/`. Each folder's `__init
 - Two subcommands; the old form `job-match --cv PATH REQUEST` is gone and fails with "argument COMMAND: invalid choice" (exit 2).
 - `job-match profile --cv PATH [--out PATH] [--force] [--model NAME]`. The CV is `.md`, `.txt`, `.pdf` or `.docx` with at most 8,000 characters after cleanup. `--out` defaults to `data/profile.json`. An existing `--out` without `--force` is refused before the CV is read or the model is built; with `--force` the file is replaced only after a successful extraction. Output: one stderr line for the call ("profile call: 10.0 s, 100 prompt tokens, 20 output"), the dropped entries, "profile saved to PATH; review and edit it, then run job-match match", and the profile JSON on stdout.
 - `profile` exit codes: 0 saved; 1 Ollama error, context overflow ("Shorten the CV or raise OLLAMA_NUM_CTX."), cut-off reply, invalid profile, no search term, write failure; 2 arguments, CV file, `OLLAMA_*` values, a profile that exists without `--force`.
-- `job-match match [--profile PATH] [--model NAME] [--json] [REQUEST]`. `--profile` defaults to `data/profile.json`. Without REQUEST, the request is built from the profile: "Find jobs as A, B, C or D in Kiel." Without REQUEST and without a city: "PATH: the profile has no city; add one or give a REQUEST" (exit 2).
-- `match` event lines go to stderr as they happen; a tool line ends in `ok`, `error` or `repeat`. A cut-off model call ends in "cut off at the token limit"; the report line names the dropped and the missing refs; a skipped report gets "report skipped: no job details were fetched".
-- The report goes to stdout as a table, or as JSON with `--json`. The table's columns: #, fit, title, employer, city, languages, reason. A languages cell lists each requirement as "German C1: gap (you B2); English B2 plus: ok" ("plus" marks optional), "French B2: gap (not in profile)", "German: unclear" or "German C1: unclear (no level in profile)", and "-" when none was found, never "no gap". Below the table, after a blank line, one line per requirement with verdict unclear: "row 2, German: SENTENCE", the sentence cut to 120 characters. JSON items carry `languages`, each with `language`, `required_level`, `optional`, `in_profile`, `your_level`, `verdict` and `sentence`. A skipped report prints "No job details were fetched, so no job was rated." and never "No matching jobs found.", because the search may have found jobs.
-- `match` exit codes: 0 success, also after a cut-off gathering call; 1 runtime error (Ollama, context overflow ("Shorten the profile or raise OLLAMA_NUM_CTX."), a cut-off report reply, invalid report, or every BA call of the run failed); 2 usage error (arguments, an empty REQUEST, a missing or invalid profile, no city without a REQUEST, `OLLAMA_*` values).
-- `_make_model(name, num_predict)` in `cli.py` is the one model factory: 1024 for `profile`, 512 for `match`.
+- `job-match match [--profile PATH] [--model NAME] [--rate N] [--json] [REQUEST]`. `--profile` defaults to `data/profile.json`. Without REQUEST, profile mode; with REQUEST, request mode. Without REQUEST and without a city: "PATH: the profile has no city; add one or give a REQUEST" (exit 2). `--rate N`: rate the best N jobs by pre-score, a whole number from 1 to 10 (default 5); anything else exits 2 with "must be a whole number from 1 to 10, got 'X'".
+- `match` event lines go to stderr as they happen: `search "Softwareentwickler" in Kiel (25 km): 25 of 140` (or `: error`); in request mode `model call N (gather): …` (a cut-off call ends in "cut off at the token limit"), a tool line ending in `ok`, `error` or `repeat`, and `gathering stopped: REASON`; `fetched 23 of 24 ads (24 found), failed: REF, 10 not read (time budget)`; `pre-score: 12 of 23 ads name a profile skill, best 6/15`; `rating 2/5 REF: 31.2 s, 1480 prompt tokens (402 cached), 96 output -> partial` (or `-> skipped: REASON`); `rating stopped: time budget, 3 of 5 tried`.
+- Stdout starts with the counts line, then a blank line: "found 24, read 23 (1 failed), rated 5"; "read 20 (10 not read, time budget)"; "rated 4 of 5 (1 skipped)"; "rated 3 of 5, time budget". Then the table, or, without one: "No jobs found.", "No job ads could be read, so no job was rated." or "No job was rated.".
+- The table's columns: #, fit, skills (the pre-score as hits/profile skills, "4/12"), title, employer, city, languages, reason. A languages cell lists each requirement as "German C1: gap (you B2); English B2 plus: ok" ("plus" marks optional), "French B2: gap (not in profile)", "German: unclear" or "German C1: unclear (no level in profile)", and "-" when none was found, never "no gap". Below the table, after a blank line, one line per requirement with verdict unclear: "row 2, German: SENTENCE", the sentence cut to 120 characters.
+- `--json` prints `MatchResult`: `counts`; `jobs`, each with ref, title, employer, city, `prescore` (`hits`, `total`), fit, matched and missing skills, `missing_dropped`, reason and `languages` (each with `language`, `required_level`, `optional`, `in_profile`, `your_level`, `verdict` and `sentence`); `unrated`; `events`; `duration_s`.
+- `match` exit codes: 0 success, also after cut-off or invalid replies (they skip a job or end gathering); 1 runtime error (Ollama, context overflow ("Shorten the profile or raise OLLAMA_NUM_CTX."), or every BA call of the run failed); 2 usage error (arguments, an empty REQUEST, a missing or invalid profile, no city without a REQUEST, `OLLAMA_*` values).
+- `_make_model(name, num_predict)` in `cli.py` is the one model factory: 1024 for `profile`, 256 for `match` (gather and rating calls).
 - The CV text is never printed by either command, not even in error messages.
-- Tests use `FakeModel` and `FakeClock` from `tests/fakes.py`; they never start Ollama or reach the BA.
+- Tests use `FakeModel`, `FakeBoard` and `FakeClock` from `tests/fakes.py`; they never start Ollama or reach the BA.
 
 ## Privacy
 - Never read, print, log or commit a real CV or anything under `data/`.
 - Tests and demos use fictional data only. One exception: `tests/fixtures/language/` holds real sentences from public BA job ads, collected without personal data (see "Language dataset").
-- The CV reaches the model once, in the extraction call of `job-match profile`. Match runs see only the profile: no name, no contact details, no employer. A test runs `profile` then `match` and checks that no match prompt contains the sample CV's email or employer.
+- The CV reaches the model once, in the extraction call of `job-match profile`. Match runs see only the profile, plus one public ad per rating call: no name, no contact details, no employer. Only search terms and the place leave the PC as BA queries. A test runs `profile` then `match` and checks that no match prompt contains the sample CV's email or employer.
 
 ## Tests
 - Unit tests never touch the network or Ollama. Use `httpx.MockTransport` and recorded fixtures.
