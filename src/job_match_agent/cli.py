@@ -33,20 +33,21 @@ from job_match_agent.agent import (
     ReportSkippedEvent,
     StopEvent,
     ToolCallEvent,
+    default_request,
     run_agent,
 )
 from job_match_agent.cv import MAX_CV_CHARS, CvError, read_cv
 from job_match_agent.llm.chat import ReplyCutOffError
 from job_match_agent.llm.ollama import ContextOverflowError, OllamaChat, OllamaError
-from job_match_agent.profile import (
-    DEFAULT_PROFILE_PATH,
+from job_match_agent.profile.extract import (
     PROFILE_NUM_PREDICT,
     Extraction,
-    Profile,
-    ProfileError,
-    check_can_save,
-    default_request,
     extract_profile,
+)
+from job_match_agent.profile.model import Profile, ProfileError
+from job_match_agent.profile.store import (
+    DEFAULT_PROFILE_PATH,
+    check_can_save,
     load_profile,
     save_profile,
 )

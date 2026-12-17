@@ -26,7 +26,7 @@ from job_match_agent.llm.chat import (
     ToolSpec,
     UserMessage,
 )
-from job_match_agent.profile import Profile, profile_text
+from job_match_agent.profile.model import Profile, Role
 from job_match_agent.schema import compact_errors, model_schema
 from job_match_agent.tools.jobs import JobTools
 from job_match_agent.tools.results import first_city, is_error_result
@@ -238,6 +238,43 @@ def report_prompt(schema: JsonObject, jobs: Sequence[tuple[str, str]]) -> str:
         "entries each.\n"
         f"- reason: one sentence, at most {MAX_REASON_CHARS} characters."
     )
+
+
+# The profile in a match run
+
+
+def profile_text(profile: Profile) -> str:
+    """The profile's CV facts for the match prompt, one line per field;
+    empty fields are left out. Search terms, city and radius are
+    instructions, not facts, so ``system_prompt`` states them itself."""
+    languages = (
+        entry.language if entry.level is None else f"{entry.language} ({entry.level})"
+        for entry in profile.languages
+    )
+    fields = (
+        ("Skills", ", ".join(profile.skills)),
+        ("Roles", "; ".join(f"{r.title} ({_years(r)})" for r in profile.roles)),
+        ("Education", "; ".join(profile.education)),
+        ("Languages", "; ".join(languages)),
+    )
+    return "\n".join(f"{name}: {value}" for name, value in fields if value)
+
+
+def _years(role: Role) -> str:
+    if role.start_year is None:
+        return "ongoing" if role.end_year is None else f"until {role.end_year}"
+    end = "today" if role.end_year is None else str(role.end_year)
+    return f"{role.start_year} to {end}"
+
+
+def default_request(profile: Profile) -> str | None:
+    """The request when none is given: the search terms in the city. None
+    without a city: then the request must name the place."""
+    if profile.city is None:
+        return None
+    *first, last = profile.search_terms
+    titles = f"{', '.join(first)} or {last}" if first else last
+    return f"Find jobs as {titles} in {profile.city}."
 
 
 def _ignore(event: AgentEvent) -> None:
