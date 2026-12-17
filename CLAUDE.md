@@ -12,9 +12,10 @@ jobsuche-client and a local Ollama model.
 - Coverage: `uv run pytest --cov=job_match_agent --cov=evals --cov-branch --cov-report=term-missing --cov-fail-under=100`
 - Run (needs Ollama and the BA API; I run it myself): profile mode `uv run job-match match --profile samples/profile_sample.json`, request mode `uv run job-match match --profile samples/profile_sample.json "Python developer near Kiel"`.
 - Extract a profile (needs Ollama; I run it myself): `uv run job-match profile --cv samples/cv_sample.md --out data/sample_profile.json`. Never `data/profile.json`: that is my real profile.
-- Measure the language parser: `uv run python -m evals.language.measure --set dev`. Claude runs it with `--set dev` only; `--set holdout` is mine.
-- Check a label file: `uv run python -m evals.language.check_labels evals/language/dev.json`. Claude runs it on `dev.json` only.
+- Measure the language parser: `uv run python -m evals.language.measure --set dev`. Claude runs it with `--set dev` only; `--set holdout` and `--results` are mine.
+- Check a language label file: `uv run python -m evals.language.check_labels evals/language/dev.json`. Claude runs it on `dev.json` only.
 - Collect language sentences (needs the BA; I run it myself): `uv run python -m evals.language.collect`.
+- Rating eval, all run by me, never by Claude: `uv run python -m evals.rating.freeze_ads` (BA), `uv run python -m evals.rating.check_labels`, `uv run python -m evals.rating.measure` (Ollama). While it measures, run no tests or other heavy work: it distorts the times.
 
 ## Workflow rules
 - Propose a plan before editing files. Wait for my approval.
@@ -73,9 +74,20 @@ One responsibility per file, under `src/job_match_agent/`. Each folder's `__init
 - `language/check.py`: `LanguageCheck`, `profile_levels`, `verdict`, `check_languages`.
 - `language/` never imports from `agent/`, `tools/` or `pipeline/`. `agent/` never imports from `pipeline/`; `pipeline/` imports from all of them.
 
-`evals/` holds the experiments that measure the tool, one folder each; it is not shipped, and `src/` never imports from it. Run its scripts from the repo root with `python -m`. Its entry scripts (arguments, clients, printing) are left out of the coverage in `pyproject.toml`; every other module counts toward the 100%. Tests import from the defining module (`from evals.language.dataset import score`).
+`evals/` holds the experiments that measure the tool, one folder each with its scripts, labels and generated results; it is not shipped, and `src/` never imports from it. Run its scripts from the repo root with `python -m`. The entry scripts (arguments, clients, printing) are listed by name under `omit` in `pyproject.toml`; every other module counts toward the 100% coverage, so no number is computed in an entry script. Tests import from the defining module (`from evals.language.dataset import score`).
+- `evals/files.py`: `DatasetError`, `load_file`, `write_new` (never replaces a file), `replace_file` (in one step).
+- `evals/pace.py`: `PacedBoard`, a `JobBoard` asked at most once per second.
 - `evals/language/dataset.py`: the label file format and `load_labels`, collection (`collect`, the personal-data filter, `is_holdout`), scoring (`score`, `measure`, `tally`).
+- `evals/language/report.py`: `count_set` and `results_md`, from counts only.
 - `evals/language/collect.py`, `check_labels.py`, `measure.py`: the entry scripts.
+- `evals/rating/dataset.py`: the paths, the formats of `ads.json` and `labels.json`, `load_ads`, `load_labels`, `check_same_ads`.
+- `evals/rating/freeze.py`: the searches, `fetch_pool`, `pick_even`, `freeze`.
+- `evals/rating/scoring.py`: `code_fit` with its thresholds, `baseline_fit`, `wilson`, `score_fits`, `score_model`.
+- `evals/rating/ollama_admin.py`: `OllamaAdmin`: version, digests, load, unload.
+- `evals/rating/raw.py`: `MODELS`, the `Task` every model gets, the raw file format and its checks.
+- `evals/rating/run.py`: `measure_model`, one model over all ads.
+- `evals/rating/report.py`: `build_results` (`results.json`) and `results_md`.
+- `evals/rating/freeze_ads.py`, `check_labels.py`, `measure.py`: the entry scripts.
 
 ## Ollama
 - Ollama 0.40.x runs on Windows, CPU only. From WSL it is at `http://127.0.0.1:11434`.
@@ -208,7 +220,21 @@ One responsibility per file, under `src/job_match_agent/`. Each folder's `__init
 - Loading (`load_labels`) is strict: no null, no unknown language, level or field, unique ids. Errors name the path and field, never a sentence.
 - Scoring (`score`), per sentence and language, labels and found requirements paired in order: correct (same level, "unclear" included, and same optional flag); unclear (found unclear where the label has a level, or found unclear without a label); missed (a label left over); wrong (everything else). `test_dev_has_no_wrong` asserts zero wrong on dev.
 - Dev, 2026-12-17: 59 sentences, 86 labels; correct 86, unclear 0, missed 0, wrong 0. The parser was built on dev, so this number is fitted; the holdout number is the honest one.
+- `evals/language/results.md`: the counts of both sets, never a sentence. Generated by `measure --results`, which I run; regenerate it after a parser change, never edit it by hand. Claude may read it.
 - Never open `evals/language/holdout.json` and never run anything that reads it. Never edit `dev.json` or `holdout.json`: only I label them. A word known only from holdout never goes into the word lists, tests or this file.
+
+## Rating eval
+- Question: which model (llama3.2:3b, granite4.1:3b, qwen3.5:4b with think false), if any, judges fit better than a trivial baseline and a fit computed in code, and how fast each is. It measures the rating prompt and code as they are; never tune them on these ads.
+- Ads (`freeze_ads`): the sample profile's 5 search terms in Kiel, Hamburg, Berlin and München, 25 results each; up to 150 ads with a description, round-robin, each text once; ranked by pre-score; 50 picked at evenly spaced ranks, at most 3 per employer. A failed search or too few ads writes nothing. `data/evals/rating/ads.json` holds the texts and stays on this PC.
+- Labels: `evals/rating/labels.json` has ref, title and one fit per ad. Claude labels in a separate chat, I review and commit. The labeling rules are in the docstring of `evals/rating/freeze_ads.py`. Both files are sorted by ref and hold no pre-score, so the labeler sees no ranking. No label changes after a result is known. `freeze_ads` never overwrites either file; `measure` refuses to start until every ad has a label.
+- Code fit (`scoring.py`), from a rating's checked lists: coverage = matched / (matched + missing kept). Strong: coverage at least 70% and at least 3 matched; partial: at least 40% and at least 1 matched; else weak. The thresholds are an assumption, fixed on 2026-12-17 before any run; never change them because of a result. Dropped missing skills count for neither side, so 3 matched and only dropped missing skills is strong.
+- Baseline: always the most common label; a tie goes to the stronger fit.
+- Scores, for each model's fit and the code fit from its lists: agreement over all ads with a 95% Wilson interval (a cut-off or invalid reply is a miss), weak judged strong and strong judged weak, and a 3x3 matrix of the valid replies; per model also the valid and suspect counts, and median and total seconds and tokens over all calls.
+- Run (`measure`): one model in RAM at a time, loaded before its first rating so no rating's time includes the load; the real `rating_system_prompt` and `rate_job`; num_ctx 8192 and num_predict 256 fixed in code, only `OLLAMA_BASE_URL` comes from the environment.
+- Raw files: `data/evals/rating/raw-MODEL.json`, saved after each ad; run the script again to go on after a stop, and finished models are skipped. A raw file made with other ads, prompts or settings is refused, and so is continuing one with another model digest, Ollama version or CPU. To measure a model again, move its raw file away.
+- Results: `evals/rating/results.md` and `results.json`, written once all three models are finished; running `measure` again then rebuilds them without Ollama. Never edit them by hand. They hold refs, labels, fits, counts, flags, times and tokens: no ad text, no skill, no reason.
+- After a change to the rating prompt, schema, `profile_text` or the sample profile the raw files no longer match, so `measure` refuses them: the committed results then describe the old version. A change to the checks in code (`check_missing`, `is_suspect`) is not noticed: the raw files hold checked lists, so move them away and measure again.
+- Claude never opens `evals/rating/labels.json`, `evals/rating/results.json` (it holds every label) or anything under `data/`; `results.md` is fine. Tests use fictional ads and labels.
 
 ## CLI
 - Two subcommands; the old form `job-match --cv PATH REQUEST` is gone and fails with "argument COMMAND: invalid choice" (exit 2).
@@ -244,7 +270,7 @@ One responsibility per file, under `src/job_match_agent/`. Each folder's `__init
 
 ## Privacy
 - Never read, print, log or commit a real CV or anything under `data/`.
-- Tests and demos use fictional data only. One exception: `evals/language/` holds real sentences from public BA job ads, collected without personal data (see "Language dataset").
+- Tests and demos use fictional data only. Two exceptions, both from public BA job ads: `evals/language/` holds real sentences, collected without personal data (see "Language dataset"), and `evals/rating/labels.json` holds refs and job titles (see "Rating eval").
 - The CV reaches the model once, in the extraction call of `job-match profile`. Match runs see only the profile, plus one public ad per rating call: no name, no contact details, no employer. Only search terms and the place leave the PC as BA queries. A test runs `profile` then `match` and checks that no match prompt contains the sample CV's email or employer.
 
 ## Tests
