@@ -26,6 +26,7 @@ from job_match_agent.pipeline.limits import (
     MAX_RATE,
     MatchLimits,
 )
+from job_match_agent.pipeline.links import BA_DETAIL_URL, ba_link
 from job_match_agent.pipeline.prescore import (
     Prescore,
     Prescored,
@@ -65,6 +66,7 @@ from job_match_agent.pipeline.search import (
 )
 
 __all__ = [
+    "BA_DETAIL_URL",
     "DEFAULT_MATCH_LIMITS",
     "FIT_ORDER",
     "MAX_MISSING_CHARS",
@@ -100,6 +102,7 @@ __all__ = [
     "Skipped",
     "UnratedJob",
     "ad_text",
+    "ba_link",
     "check_missing",
     "cut_reason",
     "fetch_ads",

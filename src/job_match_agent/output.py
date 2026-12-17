@@ -1,9 +1,17 @@
 """What the commands print: the profile call line, the match run's trace
 lines, the counts line, the jobs and the JSON. Printing itself stays in
-``cli.py``."""
+``cli.py``.
+
+Text from the BA or the model (titles, employers, cities, sentences,
+reasons, skills, URLs, search words) goes through ``clean`` before it is
+printed, so an ad cannot send escape sequences to the terminal. The JSON
+needs no cleaning: its encoder escapes control characters.
+"""
 
 import json
+import unicodedata
 from collections.abc import Sequence
+from urllib.parse import urlsplit
 
 from job_match_agent.agent.events import ModelCallEvent, ToolCallEvent
 from job_match_agent.language.check import LanguageCheck
@@ -24,17 +32,40 @@ from job_match_agent.profile.extract import Extraction
 NO_JOBS = "No jobs found."
 NOTHING_READ = "No job ads could be read, so no job was rated."
 NOTHING_RATED = "No job was rated."
-UNCLEAR_SENTENCE_CHARS = 120  # an unclear requirement's ad sentence below the table
+UNCLEAR_SENTENCE_CHARS = 120  # an unclear requirement's ad sentence
+APPLY_SCHEMES = ("http", "https")  # other external URLs are kept in JSON only
+
+# Control characters (C0, DEL, C1 with the 8-bit CSI) and the bidi controls,
+# which can reorder what the terminal shows. Tabs and line breaks become a
+# space, so words stay apart; everything else is removed.
+_BIDI_CONTROLS = (
+    "\N{LEFT-TO-RIGHT EMBEDDING}\N{RIGHT-TO-LEFT EMBEDDING}"
+    "\N{POP DIRECTIONAL FORMATTING}\N{LEFT-TO-RIGHT OVERRIDE}"
+    "\N{RIGHT-TO-LEFT OVERRIDE}\N{LEFT-TO-RIGHT ISOLATE}"
+    "\N{RIGHT-TO-LEFT ISOLATE}\N{FIRST STRONG ISOLATE}"
+    "\N{POP DIRECTIONAL ISOLATE}"
+)
+_UNSAFE = {
+    code: " " if chr(code).isspace() else None
+    for code in range(0xA0)
+    if unicodedata.category(chr(code)) == "Cc"
+} | dict.fromkeys(map(ord, _BIDI_CONTROLS))
+
+
+def clean(text: str) -> str:
+    """Text from the BA or the model, safe to print to a terminal."""
+    return text.translate(_UNSAFE)
 
 
 def format_extraction(extraction: Extraction) -> str:
-    """The call's line and the dropped entries, for stderr."""
+    """The call's line and the dropped entries, for stderr. A dropped entry
+    can show the model's text, so each line is cleaned."""
     call = (
         f"profile call: {extraction.duration_s:.1f} s, "
         f"{extraction.prompt_tokens} prompt tokens, "
         f"{extraction.output_tokens} output"
     )
-    return "\n".join([call, *(entry.line() for entry in extraction.dropped)])
+    return "\n".join([call, *(clean(entry.line()) for entry in extraction.dropped)])
 
 
 def format_json(result: MatchResult) -> str:
@@ -43,7 +74,7 @@ def format_json(result: MatchResult) -> str:
 
 
 def format_result(result: MatchResult) -> str:
-    """The counts line, then the table or why there is none."""
+    """The counts line, then the jobs or why there are none."""
     counts = result.counts
     if not counts.found:
         body = NO_JOBS
@@ -52,7 +83,7 @@ def format_result(result: MatchResult) -> str:
     elif not result.jobs:
         body = NOTHING_RATED
     else:
-        body = format_table(result.jobs)
+        body = format_jobs(result.jobs)
     return f"{format_counts(counts)}\n\n{body}"
 
 
@@ -75,7 +106,12 @@ def format_counts(counts: Counts) -> str:
 
 
 def format_event(event: MatchEvent) -> str:
-    """One line per event, for stderr."""
+    """One line per event, for stderr. Search words come from the model in
+    request mode and refs from the BA, so the whole line is cleaned."""
+    return clean(_event_line(event))
+
+
+def _event_line(event: MatchEvent) -> str:
     prefix = f"[{event.elapsed_s:6.1f} s]"
     if isinstance(event, SearchEvent):
         what = json.dumps(event.what, ensure_ascii=False)
@@ -133,47 +169,65 @@ def format_event(event: MatchEvent) -> str:
     return f"{prefix} gathering stopped: {event.reason}"
 
 
-def format_table(items: Sequence[RatedJob]) -> str:
-    """Plain table: rank, fit ("weak?" when the rating is suspect), skills
-    (pre-score as hits/profile skills), title, employer, city, languages,
-    reason; then one line per unclear language requirement, with its ad
-    sentence."""
-    header = ("#", "fit", "skills", "title", "employer", "city", "languages", "reason")
-    rows = [header] + [
-        (
-            str(rank),
-            item.fit + ("?" if item.rating_suspect else ""),
-            f"{item.prescore.score}/{item.prescore.total}",
-            _clip(item.title, 45),
-            _clip(item.employer, 25),
-            item.city or "-",
-            format_languages(item.languages),
-            item.reason,
-        )
-        for rank, item in enumerate(items, start=1)
-    ]
-    # The last column (reason) is not padded.
-    last = len(header) - 1
-    widths = [max(len(row[column]) for row in rows) for column in range(last)]
-    lines = []
-    for row in rows:
-        cells = [cell.ljust(width) for cell, width in zip(row, widths, strict=False)]
-        lines.append("  ".join([*cells, row[last]]))
-    unclear = [
-        f"row {rank}, {check.language}: {_clip(check.sentence, UNCLEAR_SENTENCE_CHARS)}"
-        for rank, item in enumerate(items, start=1)
-        for check in item.languages
-        if check.verdict == "unclear"
-    ]
-    if unclear:
-        lines += ["", *unclear]
+def format_jobs(items: Sequence[RatedJob]) -> str:
+    """One block per job, blocks apart by a blank line."""
+    return "\n\n".join(
+        format_job(rank, item) for rank, item in enumerate(items, start=1)
+    )
+
+
+def format_job(rank: int, item: RatedJob) -> str:
+    """A job's block: rank, fit ("weak?" when the rating is suspect), the
+    pre-score and the title; employer and city; matched and missing skills,
+    languages (with the sentence of each unclear requirement) and the reason;
+    the BA link and, for an http(s) URL, where to apply. Empty lines are left
+    out; nothing is clipped but the sentences."""
+    head = f"{rank}. "
+    indent = " " * len(head)
+    fit = item.fit + ("?" if item.rating_suspect else "")
+    score = f"skills {item.prescore.score}/{item.prescore.total}"
+    lines = [f"{head}{fit}  {score}  {clean(item.title)}"]
+    place = ", ".join(clean(part) for part in (item.employer, item.city) if part)
+    lines.append(indent + place)
+    if item.matched_skills:
+        lines.append(f"{indent}matched: {_joined(item.matched_skills)}")
+    if item.missing_skills:
+        lines.append(f"{indent}missing: {_joined(item.missing_skills)}")
+    if item.languages:
+        lines.append(f"{indent}languages: {format_languages(item.languages)}")
+        lines += [
+            f"{indent}  {check.language}: "
+            + _clip(clean(check.sentence), UNCLEAR_SENTENCE_CHARS)
+            for check in item.languages
+            if check.verdict == "unclear"
+        ]
+    lines.append(f"{indent}reason: {clean(item.reason)}")
+    lines.append(indent + clean(item.link))
+    apply = _apply_url(item.external_url)
+    if apply is not None:
+        lines.append(f"{indent}apply: {apply}")
     return "\n".join(lines)
 
 
+def _apply_url(url: str | None) -> str | None:
+    """The cleaned URL if it is http or https, else None."""
+    if not url:
+        return None
+    url = clean(url)
+    try:
+        scheme = urlsplit(url).scheme  # lowercased by urlsplit
+    except ValueError:  # a broken URL from the ad, e.g. "http://[x"
+        return None
+    return url if scheme in APPLY_SCHEMES else None
+
+
+def _joined(skills: Sequence[str]) -> str:
+    return ", ".join(clean(skill) for skill in skills)
+
+
 def format_languages(checks: Sequence[LanguageCheck]) -> str:
-    """ "German C1: gap (you B2); English B2 plus: ok", or "-" when the ad
-    states no language requirement that was found."""
-    return "; ".join(_language_cell(check) for check in checks) or "-"
+    """ "German C1: gap (you B2); English B2 plus: ok"."""
+    return "; ".join(_language_cell(check) for check in checks)
 
 
 def _language_cell(check: LanguageCheck) -> str:

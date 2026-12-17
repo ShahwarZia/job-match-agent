@@ -39,6 +39,7 @@ CV_FIXTURES = Path(__file__).parent / "fixtures" / "cv"
 CV_LINES = ("Musterwerk Software GmbH", "alex.muster@example.org")
 REQUEST = "Python developer near Kiel"
 REF1 = "13645-283946-S"
+BA_LINK = "https://www.arbeitsagentur.de/jobsuche/jobdetail/"
 ENV_VARS = ("OLLAMA_BASE_URL", "OLLAMA_MODEL", "OLLAMA_NUM_CTX", "OLLAMA_THINK")
 SAMPLE_JSON = SAMPLE_PROFILE.read_text(encoding="utf-8")
 CALL_LINE = "profile call: 10.0 s, 100 prompt tokens, 20 output"
@@ -356,17 +357,26 @@ def test_profile_needs_a_cv(capsys: pytest.CaptureFixture[str]) -> None:
 # 3. match: success
 
 
-TABLE_HEADER = (
-    "#  fit     skills  title                                          employer  "
-    "city  languages                      reason"
+EXTERNAL_URL = (
+    "https://www.get-in-engineering.de/jobsuche/p283946?utm_source="
+    "arbeitsagentur&utm_medium=organic&utm_campaign=launch-basic"
 )
-# The fixture ad asks for "Gute Deutsch- und Englischkenntnisse": B2 and B2;
-# the sample profile has German B2 and English C1. It names "Python", one of
-# the profile's 15 skills.
-TABLE_ROW = (
-    "{rank}  {fit}  1/15    Softwareentwickler / Test Engineer C++ und P…  "
-    "Cs2 ITEC  Kiel  German B2: ok; English B2: ok  {reason}"
-)
+
+
+def job_block(rank: int, fit: str, ref: str, reason: str) -> list[str]:
+    """The fixture ad asks for "Gute Deutsch- und Englischkenntnisse": B2 and
+    B2; the sample profile has German B2 and English C1. It names "Python",
+    one of the profile's 15 skills."""
+    return [
+        f"{rank}. {fit}  skills 1/15  "
+        "Softwareentwickler / Test Engineer C++ und Python (m/w/d)",
+        "   Cs2 ITEC, Kiel",
+        "   matched: Python",
+        "   languages: German B2: ok; English B2: ok",
+        f"   reason: {reason}",
+        f"   {BA_LINK}{ref}",
+        f"   apply: {EXTERNAL_URL}",
+    ]
 
 
 def test_profile_mode_prints_counts_and_table(
@@ -389,9 +399,9 @@ def test_profile_mode_prints_counts_and_table(
     assert out.splitlines() == [
         "found 25, read 25, rated 2",
         "",
-        TABLE_HEADER,
-        TABLE_ROW.format(rank=1, fit="strong", reason="Python matches."),
-        TABLE_ROW.format(rank=2, fit="weak  ", reason="Few overlaps."),
+        *job_block(1, "strong", "10001-1004060594-S", "Python matches."),
+        "",
+        *job_block(2, "weak", REF1, "Few overlaps."),
     ]
     events = err.splitlines()
     assert len(events) == 8
@@ -483,9 +493,14 @@ def test_match_json_output(
             "sentence": sentence,
         },
     ]
+    external = EXTERNAL_URL
+    assert (job["link"], job["external_url"]) == (f"{BA_LINK}{REF1}", external)
     assert len(result["unrated"]) == 24
-    assert result["unrated"][0]["ref"] == "10001-1004060594-S"
-    assert result["unrated"][0]["languages"] == job["languages"]
+    unrated = result["unrated"][0]
+    assert unrated["ref"] == "10001-1004060594-S"
+    assert unrated["languages"] == job["languages"]
+    assert unrated["link"] == f"{BA_LINK}10001-1004060594-S"
+    assert unrated["external_url"] == external
     kinds = [event["kind"] for event in result["events"]]
     assert kinds == ["search"] * 4 + ["fetch", "prescore", "rating"]
     assert "-> partial" in err
@@ -607,7 +622,8 @@ def test_skipped_ratings_do_not_stop_the_run(
     assert cli.main(["match", "--profile", str(profile_path), "--rate", "3"]) == 0
     out, err = capsys.readouterr()
     assert out.splitlines()[0] == "found 25, read 25, rated 1 of 3 (2 skipped)"
-    assert out.splitlines()[3].startswith("1  strong")
+    assert out.splitlines()[2].startswith("1. strong  skills 1/15")
+    assert out.count("\n1. ") + out.count("\n2. ") == 1  # one block
     events = err.splitlines()
     assert events[6].endswith(
         "3500 prompt tokens (3000 cached), 512 output "

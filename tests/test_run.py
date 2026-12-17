@@ -124,6 +124,12 @@ async def test_profile_mode_runs_every_step_in_code_but_the_ratings() -> None:
     [unrated] = result.unrated
     assert (unrated.ref, unrated.title, unrated.city) == ("B2", "Lager", "Kiel")
     assert unrated.prescore == Prescore(hits=(), total=15)
+    # Links from code: the BA page from the ref, the employer's URL as given.
+    detail_page = "https://www.arbeitsagentur.de/jobsuche/jobdetail/"
+    assert (strong.link, unrated.link) == (detail_page + "A2", detail_page + "B2")
+    fixture_url = ad("A2").external_url
+    assert fixture_url is not None and fixture_url.startswith("https://")
+    assert (strong.external_url, unrated.external_url) == (fixture_url, fixture_url)
     counts = result.counts
     assert counts.model_dump() == {
         "mode": "profile",

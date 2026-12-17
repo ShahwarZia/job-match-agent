@@ -38,6 +38,7 @@ from job_match_agent.pipeline.events import (
 )
 from job_match_agent.pipeline.fetch import fetch_ads, found_refs, pick_refs
 from job_match_agent.pipeline.limits import DEFAULT_MATCH_LIMITS, MatchLimits
+from job_match_agent.pipeline.links import ba_link
 from job_match_agent.pipeline.prescore import Prescored, prescore_ads, top
 from job_match_agent.pipeline.rate import (
     FIT_ORDER,
@@ -264,6 +265,8 @@ def _unrated(item: Prescored, languages: tuple[LanguageCheck, ...]) -> UnratedJo
         title=details.title,
         employer=details.employer,
         city=first_city(details),
+        link=ba_link(item.ad.ref),
+        external_url=details.external_url,
         prescore=item.prescore,
         languages=languages,
     )

@@ -120,6 +120,8 @@ class UnratedJob(_Frozen):
     title: str
     employer: str
     city: str | None
+    link: str  # the BA's page of the job
+    external_url: str | None  # the employer's own page, as the BA gives it
     prescore: Prescore
     languages: tuple[LanguageCheck, ...]
 

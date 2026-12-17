@@ -3,6 +3,7 @@
 from typing import Any
 
 import pytest
+from fakes import sample_profile
 
 from job_match_agent import output
 from job_match_agent.agent import ModelCallEvent, StopEvent, ToolCallEvent
@@ -20,6 +21,7 @@ from job_match_agent.pipeline import (
     RatingStopEvent,
     SearchEvent,
 )
+from job_match_agent.profile import Dropped, Extraction
 
 STATS = CallStats(
     duration_s=31.24, prompt_tokens=1480, cached_prompt_tokens=402, output_tokens=96
@@ -202,6 +204,8 @@ def _item(
         title="Data Engineer",
         employer="Beispiel AG",
         city=city,
+        link="https://www.arbeitsagentur.de/jobsuche/jobdetail/1-S",
+        external_url=None,
         prescore=Prescore(hits=("SQL", "Python", "pandas", "Docker"), total=12),
         fit="weak",
         matched_skills=(),
@@ -218,12 +222,8 @@ def _result(counts: Counts, jobs: tuple[RatedJob, ...]) -> MatchResult:
 
 
 def test_format_result() -> None:
-    table = output.format_result(_result(_counts(rated=1, to_rate=1), (_item(),)))
-    assert table.splitlines()[:3] == [
-        "found 24, read 24, rated 1",
-        "",
-        "#  fit   skills  title          employer     city  languages  reason",
-    ]
+    text = output.format_result(_result(_counts(rated=1, to_rate=1), (_item(),)))
+    assert text == (f"found 24, read 24, rated 1\n\n{output.format_jobs([_item()])}")
     nothing = _counts(found=0, read=0, to_rate=0, rated=0)
     assert output.format_result(_result(nothing, ())).endswith("\n\nNo jobs found.")
     unread = _counts(read=0, failed=24, to_rate=0, rated=0)
@@ -260,24 +260,165 @@ def _check(
     )
 
 
-def test_format_table_without_city_and_languages() -> None:
-    # "-" for no requirement found, never "no gap".
-    assert output.format_table([_item()]).splitlines()[1] == (
-        "1  weak  4/12    Data Engineer  Beispiel AG  -     -          Few overlaps."
+LINK = "https://www.arbeitsagentur.de/jobsuche/jobdetail/1-S"
+
+
+def test_a_block_with_every_line() -> None:
+    long_title = "Frontend Entwickler (m/w/d) in Direktvermittlung, " * 3
+    long_sentence = "Englischkenntnisse für " + "Kunden " * 30
+    item = _item(
+        (
+            _check("C1", "gap", yours="B1"),
+            _check(None, "unclear", language="English", sentence=long_sentence),
+        ),
+        city="Holtsee",
+    ).model_copy(
+        update={
+            "title": long_title,
+            "fit": "partial",
+            "rating_suspect": True,
+            "matched_skills": ("Vue 3", "JavaScript"),
+            "missing_skills": ("Angular", "Spring"),
+            "external_url": "https://example.org/jobs/1?utm=x",
+        }
+    )
+    clipped = long_sentence[: output.UNCLEAR_SENTENCE_CHARS - 1] + "…"
+    assert output.format_job(1, item).splitlines() == [
+        f"1. partial?  skills 4/12  {long_title}",  # the title is never clipped
+        "   Beispiel AG, Holtsee",
+        "   matched: Vue 3, JavaScript",
+        "   missing: Angular, Spring",
+        "   languages: German C1: gap (you B1); English: unclear",
+        f"     English: {clipped}",
+        "   reason: Few overlaps.",
+        f"   {LINK}",
+        "   apply: https://example.org/jobs/1?utm=x",
+    ]
+
+
+def test_a_block_leaves_out_empty_lines() -> None:
+    assert output.format_job(10, _item()).splitlines() == [
+        "10. weak  skills 4/12  Data Engineer",
+        "    Beispiel AG",
+        "    reason: Few overlaps.",
+        f"    {LINK}",
+    ]
+
+
+def test_jobs_are_blocks_apart_by_a_blank_line() -> None:
+    text = output.format_jobs([_item(), _item()])
+    assert text.split("\n\n") == [
+        output.format_job(1, _item()),
+        output.format_job(2, _item()),
+    ]
+
+
+@pytest.mark.parametrize(
+    "url",
+    [None, "", "javascript:alert(1)", "www.example.org/job", "http://[broken"],
+)
+def test_apply_only_for_http_urls(url: str | None) -> None:
+    item = _item().model_copy(update={"external_url": url})
+    assert "apply:" not in output.format_job(1, item)
+
+
+def test_apply_for_an_upper_case_scheme() -> None:
+    item = _item().model_copy(update={"external_url": "HTTP://example.org"})
+    assert output.format_job(1, item).endswith("\n   apply: HTTP://example.org")
+
+
+ESC = "\x1b[31m"
+CSI = "\x9b2J"  # the 8-bit form of ESC [
+RLO = "\N{RIGHT-TO-LEFT OVERRIDE}"
+
+
+@pytest.mark.parametrize(
+    ("text", "expected"),
+    [
+        ("Plain Ümläut – text", "Plain Ümläut – text"),
+        (f"Koch{ESC}in", "Koch[31min"),
+        (f"a{CSI}b", "a2Jb"),
+        (f"evil{RLO}gpj.exe", "evilgpj.exe"),
+        ("a\tb\nc\r\nd\x00e\x7f", "a b c  de"),
+        ("\N{LEFT-TO-RIGHT ISOLATE}x\N{POP DIRECTIONAL ISOLATE}", "x"),
+    ],
+)
+def test_clean(text: str, expected: str) -> None:
+    assert output.clean(text) == expected
+
+
+def test_a_block_prints_no_control_characters() -> None:
+    """Every text from the BA or the model in a block goes through clean."""
+    unsafe = f"{ESC}{CSI}{RLO}\x07"
+    item = _item(
+        (_check(None, "unclear", sentence=f"Deutsch{unsafe}"),), city=f"Kiel{unsafe}"
+    ).model_copy(
+        update={
+            "title": f"Koch{unsafe} (m/w/d)",
+            "employer": f"Beispiel{unsafe} AG",
+            "matched_skills": (f"SQL{unsafe}",),
+            "missing_skills": (f"Rust{unsafe}",),
+            "reason": f"Few{unsafe} overlaps.",
+            "link": f"{LINK}{unsafe}",
+            "external_url": f"https://example.org/{unsafe}",
+        }
+    )
+    block = output.format_job(1, item)
+    for char in ("\x1b", "\x9b", RLO, "\x07"):
+        assert char not in block
+    assert "1. weak  skills 4/12  Koch[31m2J (m/w/d)" in block
+    assert "apply: https://example.org/[31m2J" in block
+
+
+def test_trace_lines_print_no_control_characters() -> None:
+    search = SearchEvent(
+        elapsed_s=1.0,
+        what=f"Koch{ESC}",
+        where=f"Kiel{CSI}",
+        radius_km=25,
+        results=0,
+        total=0,
+        error=True,
+    )
+    assert output.format_event(search) == (
+        '[   1.0 s] search "Koch\\u001b[31m" in Kiel2J (25 km): error'
+    )
+    tool = ToolCallEvent(
+        elapsed_s=1.0,
+        step=1,
+        name="search_jobs",
+        arguments={"what": f"Koch{CSI}"},
+        error=False,
+        repeat=False,
+        result_chars=10,
+    )
+    # json.dumps escapes C0 but not C1: clean removes the 8-bit CSI.
+    assert output.format_event(tool) == (
+        '[   1.0 s]   search_jobs {"what": "Koch2J"}: ok, 10 chars'
     )
 
 
-def test_format_table_marks_a_suspect_rating() -> None:
-    suspect = _item().model_copy(update={"rating_suspect": True})
-    assert output.format_table([suspect]).splitlines()[1] == (
-        "1  weak?  4/12    Data Engineer  Beispiel AG  -     -          Few overlaps."
+def test_the_profile_call_line_prints_no_control_characters() -> None:
+    extraction = Extraction(
+        profile=sample_profile(),
+        dropped=(
+            Dropped(field="skills", value=f"Ru{ESC}st", reason="not in the CV"),
+            Dropped(field="city", value=None, reason="too long"),
+        ),
+        duration_s=10.0,
+        prompt_tokens=100,
+        output_tokens=20,
     )
+    assert output.format_extraction(extraction).splitlines() == [
+        "profile call: 10.0 s, 100 prompt tokens, 20 output",
+        'dropped skills "Ru[31mst": not in the CV',
+        "dropped city: too long",
+    ]
 
 
 @pytest.mark.parametrize(
     ("checks", "expected"),
     [
-        ((), "-"),
         (
             (
                 _check("C1", "gap"),
@@ -300,22 +441,3 @@ def test_format_table_marks_a_suspect_rating() -> None:
 )
 def test_format_languages(checks: tuple[LanguageCheck, ...], expected: str) -> None:
     assert output.format_languages(checks) == expected
-
-
-def test_unclear_requirements_below_the_table() -> None:
-    long_sentence = "Englischkenntnisse für " + "Kunden " * 30
-    items = [
-        _item((_check("B2", "ok"),), city="Kiel"),
-        _item(
-            (
-                _check(None, "unclear"),
-                _check(None, "unclear", language="English", sentence=long_sentence),
-            )
-        ),
-    ]
-    lines = output.format_table(items).splitlines()
-    assert lines[3:] == [
-        "",
-        "row 2, German: Deutschkenntnisse erforderlich",
-        f"row 2, English: {long_sentence[: output.UNCLEAR_SENTENCE_CHARS - 1]}…",
-    ]

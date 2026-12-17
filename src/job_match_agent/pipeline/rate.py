@@ -31,6 +31,7 @@ from job_match_agent.llm.chat import (
     SystemMessage,
     UserMessage,
 )
+from job_match_agent.pipeline.links import ba_link
 from job_match_agent.pipeline.prescore import Prescore, Prescored, ad_text
 from job_match_agent.profile.model import Profile
 from job_match_agent.schema import compact_errors
@@ -68,6 +69,8 @@ class RatedJob(_Frozen):
     title: str
     employer: str
     city: str | None
+    link: str  # the BA's page of the job
+    external_url: str | None  # the employer's own page, as the BA gives it
     prescore: Prescore
     fit: Fit
     matched_skills: tuple[str, ...]
@@ -224,6 +227,8 @@ def _checked(draft: _Draft, item: Prescored, skills: Sequence[str]) -> RatedJob:
         title=details.title,
         employer=details.employer,
         city=first_city(details),
+        link=ba_link(item.ad.ref),
+        external_url=details.external_url,
         prescore=item.prescore,
         fit=draft.fit,
         matched_skills=matched_skills(draft.matched_skills, skills),
