@@ -6,7 +6,7 @@ they are kept flat and free of the ``title`` keys Pydantic adds.
 
 from pydantic import BaseModel, JsonValue, ValidationError
 
-from job_match_agent.chat import JsonObject
+from job_match_agent.llm.chat import JsonObject
 
 
 def model_schema(model: type[BaseModel]) -> JsonObject:

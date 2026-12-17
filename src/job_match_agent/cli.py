@@ -25,38 +25,38 @@ from pathlib import Path
 
 from jobsuche_client import JobsucheClient
 
-from job_match_agent.agent import (
-    AgentError,
+from job_match_agent.agent.events import (
     AgentEvent,
     ModelCallEvent,
-    ReportItem,
     ReportSkippedEvent,
     StopEvent,
     ToolCallEvent,
-    run_agent,
 )
-from job_match_agent.chat import ReplyCutOffError
+from job_match_agent.agent.loop import run_agent
+from job_match_agent.agent.prompts import default_request
+from job_match_agent.agent.report import AgentError, ReportItem
 from job_match_agent.cv import MAX_CV_CHARS, CvError, read_cv
-from job_match_agent.ollama import ContextOverflowError, OllamaChat, OllamaError
-from job_match_agent.profile import (
-    DEFAULT_PROFILE_PATH,
+from job_match_agent.llm.chat import ReplyCutOffError
+from job_match_agent.llm.ollama import ContextOverflowError, OllamaChat, OllamaError
+from job_match_agent.profile.extract import (
     PROFILE_NUM_PREDICT,
     Extraction,
-    Profile,
-    ProfileError,
-    check_can_save,
-    default_request,
     extract_profile,
+)
+from job_match_agent.profile.model import Profile, ProfileError
+from job_match_agent.profile.store import (
+    DEFAULT_PROFILE_PATH,
+    check_can_save,
     load_profile,
     save_profile,
 )
-from job_match_agent.tools import JobTools
+from job_match_agent.tools.jobs import JobTools
 
 EXIT_OK = 0
 EXIT_RUNTIME = 1
 EXIT_USAGE = 2
 BA_TIMEOUT_S = 15.0
-MATCH_NUM_PREDICT = 512  # the report bounds in agent.py are sized for this
+MATCH_NUM_PREDICT = 512  # the report bounds in agent/report.py are sized for this
 NOTHING_RATED = "No job details were fetched, so no job was rated."
 MODEL_HELP = "Ollama model (default: OLLAMA_MODEL or llama3.2:3b)"
 

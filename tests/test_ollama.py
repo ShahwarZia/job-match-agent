@@ -5,10 +5,13 @@ from typing import Any
 import httpx
 import pytest
 
-from job_match_agent.chat import (
+from job_match_agent.llm import (
     AssistantMessage,
+    ContextOverflowError,
     JsonObject,
     Message,
+    OllamaChat,
+    OllamaError,
     ReplyCutOffError,
     SystemMessage,
     ToolCall,
@@ -16,7 +19,6 @@ from job_match_agent.chat import (
     ToolSpec,
     UserMessage,
 )
-from job_match_agent.ollama import ContextOverflowError, OllamaChat, OllamaError
 
 pytestmark = pytest.mark.anyio
 

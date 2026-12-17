@@ -1,7 +1,7 @@
 import pytest
 from pydantic import BaseModel, Field, ValidationError
 
-from job_match_agent.chat import JsonObject
+from job_match_agent.llm import JsonObject
 from job_match_agent.schema import compact_errors, model_schema, strip_titles
 
 

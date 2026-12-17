@@ -30,22 +30,23 @@ from job_match_agent.agent import (
     ReportSkippedEvent,
     StopEvent,
     ToolCallEvent,
+    profile_text,
     report_prompt,
     report_schema,
     run_agent,
     system_prompt,
 )
-from job_match_agent.chat import (
+from job_match_agent.llm import (
     AssistantMessage,
     ChatResult,
+    ContextOverflowError,
+    OllamaError,
     ReplyCutOffError,
     SystemMessage,
     ToolCall,
     ToolMessage,
     UserMessage,
 )
-from job_match_agent.ollama import ContextOverflowError, OllamaError
-from job_match_agent.profile import profile_text
 from job_match_agent.tools import JobTools
 
 pytestmark = pytest.mark.anyio

@@ -1,0 +1,67 @@
+"""The job-search profile: made once from the CV, reviewed, used by every match."""
+
+from job_match_agent.profile.check import CvText, check_profile, normalize
+from job_match_agent.profile.extract import (
+    PROFILE_NUM_PREDICT,
+    Extraction,
+    extract_profile,
+    extraction_prompt,
+    extraction_system_prompt,
+    profile_schema,
+)
+from job_match_agent.profile.model import (
+    DEFAULT_RADIUS_KM,
+    DRAFT_BOUNDS,
+    MIN_SEARCH_TERM_CHARS,
+    PROFILE_VERSION,
+    STORED_BOUNDS,
+    Bounds,
+    DraftLanguage,
+    DraftRole,
+    Dropped,
+    Language,
+    Profile,
+    ProfileDraft,
+    ProfileError,
+    Role,
+    SearchTerm,
+    Year,
+)
+from job_match_agent.profile.store import (
+    DEFAULT_PROFILE_PATH,
+    check_can_save,
+    load_profile,
+    save_profile,
+)
+
+__all__ = [
+    "DEFAULT_PROFILE_PATH",
+    "DEFAULT_RADIUS_KM",
+    "DRAFT_BOUNDS",
+    "MIN_SEARCH_TERM_CHARS",
+    "PROFILE_NUM_PREDICT",
+    "PROFILE_VERSION",
+    "STORED_BOUNDS",
+    "Bounds",
+    "CvText",
+    "DraftLanguage",
+    "DraftRole",
+    "Dropped",
+    "Extraction",
+    "Language",
+    "Profile",
+    "ProfileDraft",
+    "ProfileError",
+    "Role",
+    "SearchTerm",
+    "Year",
+    "check_can_save",
+    "check_profile",
+    "extract_profile",
+    "extraction_prompt",
+    "extraction_system_prompt",
+    "load_profile",
+    "normalize",
+    "profile_schema",
+    "save_profile",
+]

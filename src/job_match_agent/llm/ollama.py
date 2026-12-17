@@ -13,7 +13,7 @@ from typing import Literal, Self
 import httpx
 from pydantic import BaseModel, ConfigDict, JsonValue, ValidationError
 
-from job_match_agent.chat import (
+from job_match_agent.llm.chat import (
     AssistantMessage,
     ChatResult,
     JsonObject,

@@ -30,8 +30,14 @@ from job_match_agent.agent import (
     StopEvent,
     ToolCallEvent,
 )
-from job_match_agent.chat import ChatResult, SystemMessage, UserMessage
-from job_match_agent.ollama import ContextOverflowError, OllamaChat, OllamaError
+from job_match_agent.llm import (
+    ChatResult,
+    ContextOverflowError,
+    OllamaChat,
+    OllamaError,
+    SystemMessage,
+    UserMessage,
+)
 from job_match_agent.profile import Profile, save_profile
 
 # Any: raw, untyped fixture JSON (see load_fixture in conftest.py).

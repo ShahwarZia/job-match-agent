@@ -16,12 +16,13 @@ from fakes import (
 )
 from pydantic import JsonValue
 
-from job_match_agent.chat import (
+from job_match_agent.agent import default_request, profile_text
+from job_match_agent.cv import read_cv
+from job_match_agent.llm import (
     ReplyCutOffError,
     SystemMessage,
     UserMessage,
 )
-from job_match_agent.cv import read_cv
 from job_match_agent.profile import (
     DRAFT_BOUNDS,
     Language,
@@ -29,13 +30,11 @@ from job_match_agent.profile import (
     ProfileError,
     Role,
     check_profile,
-    default_request,
     extract_profile,
     extraction_prompt,
     extraction_system_prompt,
     load_profile,
     profile_schema,
-    profile_text,
     save_profile,
 )
 
