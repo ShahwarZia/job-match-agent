@@ -5,7 +5,7 @@
     uv run python -m evals.language.measure --results
 
 ``--set`` prints the counts per outcome (correct, unclear, missed, wrong; see
-``score`` in ``dataset.py``). For dev it also prints each outcome that is not
+``score`` in ``scoring.py``). For dev it also prints each outcome that is not
 correct, with its sentence. For holdout it prints the counts only, never a
 sentence.
 
@@ -24,15 +24,9 @@ from datetime import date
 from pathlib import Path
 
 from evals.files import DatasetError
-from evals.language.dataset import (
-    OUTCOMES,
-    Label,
-    Scored,
-    load_labels,
-    measure,
-    tally,
-)
+from evals.language.labels import Label, load_labels
 from evals.language.report import count_set, results_md
+from evals.language.scoring import OUTCOMES, Scored, measure, tally
 from job_match_agent.language.ad import Requirement
 
 LABELS = Path(__file__).resolve().parent  # dev.json and holdout.json

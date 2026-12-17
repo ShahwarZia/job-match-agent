@@ -3,7 +3,7 @@
 from collections import Counter
 from datetime import date
 
-from evals.language.dataset import Label, LabeledSentence, LabelFile
+from evals.language.labels import Label, LabeledSentence, LabelFile
 from evals.language.report import SetCounts, count_set, results_md
 
 TODAY = date(2026, 12, 17)

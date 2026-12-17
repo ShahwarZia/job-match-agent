@@ -9,7 +9,8 @@ from collections.abc import Sequence
 from dataclasses import dataclass
 from datetime import date
 
-from evals.language.dataset import OUTCOMES, LabelFile, Outcome, measure, tally
+from evals.language.labels import LabelFile
+from evals.language.scoring import OUTCOMES, Outcome, measure, tally
 
 _INTRO = """\
 # Language parser results

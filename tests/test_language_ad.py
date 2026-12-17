@@ -5,7 +5,8 @@ from pathlib import Path
 
 import pytest
 
-from evals.language.dataset import load_labels, measure
+from evals.language.labels import load_labels
+from evals.language.scoring import measure
 from job_match_agent.language import (
     MAX_MEMBERS,
     MAX_SENTENCE_CHARS,

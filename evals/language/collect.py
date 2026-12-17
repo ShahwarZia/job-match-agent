@@ -5,7 +5,7 @@
 
 Searches the BA job board Germany-wide, one search per query, and fetches
 details until each query has its share of ads with a description, at most
-one BA request per second. ``collect`` in ``evals/language/dataset.py`` does
+one BA request per second. ``collect`` in ``evals/language/collection.py`` does
 the rest: sentences the broad match finds, without email or web addresses,
 phone numbers or repeats, split into dev.json and holdout.json by a stable
 hash of the employer. Refuses to overwrite either file. Needs the BA, so the
@@ -52,7 +52,7 @@ from pathlib import Path
 
 from jobsuche_client import JobsucheClient, JobsucheError
 
-from evals.language.dataset import Ad, collect, collection_json
+from evals.language.collection import Ad, collect, collection_json
 from evals.pace import PacedBoard
 
 DEFAULT_QUERIES = (

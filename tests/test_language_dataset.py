@@ -6,24 +6,22 @@ import pytest
 from pydantic import JsonValue
 
 from evals.files import DatasetError
-from evals.language.dataset import (
-    OUTCOMES,
+from evals.language.collection import (
     Ad,
+    collect,
+    collection_json,
+    has_personal_data,
+    is_holdout,
+    sentence_id,
+)
+from evals.language.labels import (
     Label,
     LabelFile,
     LabelLevel,
-    Outcome,
-    collect,
-    collection_json,
     describe,
-    has_personal_data,
-    is_holdout,
     load_labels,
-    measure,
-    score,
-    sentence_id,
-    tally,
 )
+from evals.language.scoring import OUTCOMES, Outcome, measure, score, tally
 from job_match_agent.language import LanguageName, Level, Requirement
 
 # Fictional employers, picked by the hash so the test knows each one's file.

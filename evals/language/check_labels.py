@@ -14,7 +14,7 @@ from collections.abc import Sequence
 from pathlib import Path
 
 from evals.files import DatasetError
-from evals.language.dataset import describe, load_labels
+from evals.language.labels import describe, load_labels
 
 
 def main(argv: Sequence[str] | None = None) -> int:
