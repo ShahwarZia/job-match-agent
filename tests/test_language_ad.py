@@ -1,6 +1,7 @@
 """Finding language requirements, on fictional ad sentences."""
 
 import time
+from pathlib import Path
 
 import pytest
 
@@ -10,6 +11,8 @@ from job_match_agent.language import (
     LanguageName,
     Level,
     ad_requirements,
+    load_labels,
+    measure,
     sentence_requirements,
 )
 
@@ -361,6 +364,21 @@ def test_sentence_is_cut() -> None:
     assert len(requirement.sentence) == MAX_SENTENCE_CHARS
     assert requirement.sentence.endswith("…")
     assert sentence.startswith(requirement.sentence[:-1])
+
+
+DEV = Path(__file__).parent / "fixtures" / "language" / "dev.json"
+
+
+def test_dev_has_no_wrong() -> None:
+    """The labeled dev sentences: unclear and missed are allowed, wrong is
+    not. Only dev: holdout is measured once, by hand."""
+    wrong = [
+        (entry.id, item)
+        for entry, scored in measure(load_labels(DEV))
+        for item in scored
+        if item.outcome == "wrong"
+    ]
+    assert wrong == []
 
 
 LONG = 100_000

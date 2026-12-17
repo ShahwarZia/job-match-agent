@@ -6,15 +6,26 @@ import pytest
 from pydantic import JsonValue
 
 from job_match_agent.language import (
+    OUTCOMES,
     Ad,
     DatasetError,
+    Label,
+    LabelFile,
+    LabelLevel,
+    LanguageName,
+    Level,
+    Outcome,
+    Requirement,
     collect,
     collection_json,
     describe,
     has_personal_data,
     is_holdout,
     load_labels,
+    measure,
+    score,
     sentence_id,
+    tally,
 )
 
 # Fictional employers, picked by the hash so the test knows each one's file.
@@ -254,3 +265,97 @@ def test_load_labels_file_errors(tmp_path: Path) -> None:
     broken.write_text('{"collected": ', encoding="utf-8")
     with pytest.raises(DatasetError, match="Invalid JSON"):
         load_labels(broken)
+
+
+def _lab(language: LanguageName, level: LabelLevel, optional: bool = False) -> Label:
+    return Label(language=language, level=level, optional=optional)
+
+
+def _found(
+    language: LanguageName, level: Level | None, optional: bool = False
+) -> Requirement:
+    return Requirement(language, level, optional, "Satz")
+
+
+@pytest.mark.parametrize(
+    ("label", "found", "outcome"),
+    [
+        (_lab("German", "C1"), _found("German", "C1"), "correct"),
+        (_lab("German", "unclear"), _found("German", None), "correct"),
+        (_lab("German", "C1", True), _found("German", "C1", True), "correct"),
+        (_lab("German", "C1"), _found("German", None), "unclear"),
+        (_lab("German", "C1"), _found("German", None, True), "unclear"),
+        (_lab("German", "C1"), _found("German", "B2"), "wrong"),
+        (_lab("German", "C1"), _found("German", "C1", True), "wrong"),
+        (_lab("German", "unclear"), _found("German", "C1"), "wrong"),
+        (_lab("German", "unclear", True), _found("German", None), "wrong"),
+    ],
+)
+def test_score_pair(label: Label, found: Requirement, outcome: Outcome) -> None:
+    assert [s.outcome for s in score([label], [found])] == [outcome]
+
+
+def test_score_left_over() -> None:
+    scored = score(
+        [_lab("English", "B2")],
+        [_found("German", None), _found("French", "B1")],
+    )
+    assert [(s.language, s.outcome) for s in scored] == [
+        ("English", "missed"),
+        ("German", "unclear"),
+        ("French", "wrong"),
+    ]
+    assert scored[0].found is None
+    assert scored[1].label is None
+
+
+def test_score_pairs_in_order() -> None:
+    labels = [_lab("German", "B2"), _lab("German", "C1", True)]
+    in_order = [_found("German", "B2"), _found("German", "C1", True)]
+    swapped = in_order[::-1]
+    assert [s.outcome for s in score(labels, in_order)] == ["correct", "correct"]
+    assert [s.outcome for s in score(labels, swapped)] == ["wrong", "wrong"]
+
+
+def test_measure_and_tally() -> None:
+    labels = LabelFile.model_validate_json(
+        json.dumps(
+            {
+                "collected": "2026-12-17",
+                "queries": ["Python"],
+                "sentences": [
+                    {
+                        "id": "a",
+                        "ref": "r",
+                        "sentence": "Sehr gute Deutschkenntnisse",
+                        "labels": [
+                            {"language": "German", "level": "C1", "optional": False}
+                        ],
+                    },
+                    {
+                        "id": "b",
+                        "ref": "r",
+                        "sentence": "Englischkenntnisse",
+                        "labels": [
+                            {"language": "English", "level": "B2", "optional": False}
+                        ],
+                    },
+                    {
+                        "id": "c",
+                        "ref": "r",
+                        "sentence": "Wir bieten Obst",
+                        "labels": [],
+                    },
+                ],
+            }
+        )
+    )
+    measured = measure(labels)
+    assert [entry.id for entry, _ in measured] == ["a", "b", "c"]
+    assert [[s.outcome for s in scored] for _, scored in measured] == [
+        ["correct"],
+        ["unclear"],
+        [],
+    ]
+    counts = tally(measured)
+    assert [counts[outcome] for outcome in OUTCOMES] == [1, 1, 0, 0]
