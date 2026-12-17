@@ -28,7 +28,7 @@ _DASHES = str.maketrans(
     }
 )
 
-# A plain alias, not a ``type`` statement, like the report's Fit.
+# A plain alias, not a ``type`` statement, like the rating's Fit.
 Kind = Literal[
     "level",  # a CEFR code or a wording from the table
     "filler",  # stands between a language and its level: "in Wort und Schrift"

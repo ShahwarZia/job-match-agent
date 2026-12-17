@@ -1,4 +1,4 @@
-"""The base model of the agent's limits, events and report items, and of
+"""The base model of the limits, events and results of a match run, and of
 the language checks."""
 
 from pydantic import BaseModel, ConfigDict

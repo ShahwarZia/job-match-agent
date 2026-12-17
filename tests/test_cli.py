@@ -11,25 +11,16 @@ from fakes import (
     SAMPLE_PROFILE,
     FakeModel,
     cut_off_reply,
-    details_call,
     draft_reply,
+    rating_reply,
     reply,
-    report_item,
-    report_reply,
     sample_profile,
     search_call,
 )
 from jobsuche_client import JobsucheClient
 
 from job_match_agent import cli
-from job_match_agent.agent import (
-    ModelCallEvent,
-    ReportEvent,
-    ReportItem,
-    ReportSkippedEvent,
-    StopEvent,
-    ToolCallEvent,
-)
+from job_match_agent.agent import ModelCallEvent, StopEvent, ToolCallEvent
 from job_match_agent.language import LanguageCheck, LanguageName, Level, Verdict
 from job_match_agent.llm import (
     ChatResult,
@@ -38,6 +29,19 @@ from job_match_agent.llm import (
     OllamaError,
     SystemMessage,
     UserMessage,
+)
+from job_match_agent.pipeline import (
+    CallStats,
+    Counts,
+    FetchEvent,
+    MatchResult,
+    Prescore,
+    PrescoreEvent,
+    RatedJob,
+    RatingEvent,
+    RatingSkippedEvent,
+    RatingStopEvent,
+    SearchEvent,
 )
 from job_match_agent.profile import Profile, save_profile
 
@@ -64,8 +68,14 @@ class Patched:
         self.num_predict: int | None = None
 
 
-def ba_router(load_fixture: Loader) -> Handler:
+def ba_router(
+    load_fixture: Loader, requests: list[httpx.Request] | None = None
+) -> Handler:
+    """The recorded search for every search, the recorded ad for every ref."""
+
     def route(request: httpx.Request) -> httpx.Response:
+        if requests is not None:
+            requests.append(request)
         if request.url.path.endswith("/pc/v6/jobs"):
             return httpx.Response(200, json=load_fixture("ba/search_v6_arbeit.json"))
         return httpx.Response(200, json=load_fixture("ba/details_v4.json"))
@@ -103,15 +113,6 @@ def write_profile(tmp_path: Path, profile: Profile | None = None) -> Path:
     path = tmp_path / "profile.json"
     save_profile(profile or sample_profile(), path)
     return path
-
-
-def good_script() -> list[ChatResult | Exception]:
-    return [
-        reply("", search_call()),
-        reply("", details_call(REF1)),
-        reply("Done."),
-        report_reply(report_item(REF1, reason="Python and FastAPI match.")),
-    ]
 
 
 def assert_no_cv_text(*outputs: str) -> None:
@@ -370,40 +371,74 @@ def test_profile_needs_a_cv(capsys: pytest.CaptureFixture[str]) -> None:
 # 3. match: success
 
 
-def test_match_prints_events_and_table(
+TABLE_HEADER = (
+    "#  fit     skills  title                                          employer  "
+    "city  languages                      reason"
+)
+# The fixture ad asks for "Gute Deutsch- und Englischkenntnisse": B2 and B2;
+# the sample profile has German B2 and English C1. It names "Python", one of
+# the profile's 15 skills.
+TABLE_ROW = (
+    "{rank}  {fit}  1/15    Softwareentwickler / Test Engineer C++ und P…  "
+    "Cs2 ITEC  Kiel  German B2: ok; English B2: ok  {reason}"
+)
+
+
+def test_profile_mode_prints_counts_and_table(
     tmp_path: Path,
     load_fixture: Loader,
     monkeypatch: pytest.MonkeyPatch,
     capsys: pytest.CaptureFixture[str],
 ) -> None:
-    patched = patch(monkeypatch, good_script(), ba_router(load_fixture))
+    script: list[ChatResult | Exception] = [
+        rating_reply("weak", reason="Few overlaps."),
+        rating_reply(reason="Python matches."),
+    ]
+    requests: list[httpx.Request] = []
+    patched = patch(monkeypatch, script, ba_router(load_fixture, requests))
     profile_path = write_profile(tmp_path)
 
-    assert cli.main(["match", "--profile", str(profile_path), REQUEST]) == 0
+    assert cli.main(["match", "--profile", str(profile_path), "--rate", "2"]) == 0
 
     out, err = capsys.readouterr()
-    # The fixture ad asks for "Gute Deutsch- und Englischkenntnisse": B2 and
-    # B2; the sample profile has German B2 and English C1.
     assert out.splitlines() == [
-        "#  fit     title                                          employer  city  "
-        "languages                      reason",
-        "1  strong  Softwareentwickler / Test Engineer C++ und P…  Cs2 ITEC  Kiel  "
-        "German B2: ok; English B2: ok  Python and FastAPI match.",
+        "found 25, read 25, rated 2",
+        "",
+        TABLE_HEADER,
+        TABLE_ROW.format(rank=1, fit="strong", reason="Python matches."),
+        TABLE_ROW.format(rank=2, fit="weak  ", reason="Few overlaps."),
     ]
     events = err.splitlines()
     assert len(events) == 8
-    assert "model call 1 (gather)" in events[0]
-    assert 'search_jobs {"what": "Python", "where": "Kiel"}: ok' in events[1]
-    assert f'get_job_details {{"ref": "{REF1}"}}: ok' in events[3]
-    assert events[4].endswith("-> no tool call")
-    assert "gathering stopped: model_done" in events[5]
-    assert "model call 4 (report)" in events[6]
-    assert events[7].endswith(
-        "report: 1 jobs kept, refs dropped: none, refs missing: none"
+    assert events[0].endswith('search "Softwareentwickler" in Kiel (25 km): 25 of 27')
+    assert events[3].endswith('search "Software Developer" in Kiel (25 km): 25 of 27')
+    assert events[4].endswith("fetched 25 of 25 ads (25 found)")
+    assert events[5].endswith("pre-score: 25 of 25 ads name a profile skill, best 1/15")
+    assert events[6].endswith(
+        f"rating 1/2 {REF1}: 10.0 s, 1500 prompt tokens (750 cached), 20 output -> weak"
     )
-    assert (patched.model_name, patched.num_predict) == (None, 512)
+    assert "rating 2/2 10001-1004060594-S" in events[7]
+    # Profile mode: four searches by code, then one call per rated job.
+    searches = [r for r in requests if r.url.path.endswith("/pc/v6/jobs")]
+    assert [r.url.params["was"] for r in searches] == [
+        "Softwareentwickler",
+        "Python-Entwickler",
+        "Backend-Entwickler",
+        "Software Developer",
+    ]
+    assert {
+        (r.url.params["wo"], r.url.params["umkreis"], r.url.params["size"])
+        for r in searches
+    } == {("Kiel", "25", "25")}
+    assert len(requests) == 4 + 25
+    assert (patched.model_name, patched.num_predict) == (None, 256)
     assert patched.model is not None and patched.model.closed
-    assert patched.model.received[0].messages[1] == UserMessage(content=REQUEST)
+    assert len(patched.model.received) == 2
+    first = patched.model.received[0]
+    assert first.tools == ()
+    assert first.messages[1].content.startswith(
+        "Title: Softwareentwickler / Test Engineer C++ und Python (m/w/d)\n"
+    )
 
 
 def test_match_json_output(
@@ -412,17 +447,38 @@ def test_match_json_output(
     monkeypatch: pytest.MonkeyPatch,
     capsys: pytest.CaptureFixture[str],
 ) -> None:
-    patch(monkeypatch, good_script(), ba_router(load_fixture))
+    script: list[ChatResult | Exception] = [
+        rating_reply("partial", missing=["C++", "Rust"])
+    ]
+    patch(monkeypatch, script, ba_router(load_fixture))
     profile_path = write_profile(tmp_path)
 
-    assert cli.main(["match", "--profile", str(profile_path), "--json", REQUEST]) == 0
+    argv = ["match", "--profile", str(profile_path), "--json", "--rate", "1"]
+    assert cli.main(argv) == 0
 
     out, err = capsys.readouterr()
     result = json.loads(out)
-    assert [item["ref"] for item in result["items"]] == [REF1]
-    assert result["items"][0]["employer"] == "Cs2 ITEC"
+    assert result["counts"] == {
+        "mode": "profile",
+        "ba_calls": 29,
+        "ba_errors": 0,
+        "found": 25,
+        "read": 25,
+        "failed": 0,
+        "not_read": 0,
+        "to_rate": 1,
+        "rated": 1,
+        "skipped": 0,
+        "rating_stop": "done",
+    }
+    [job] = result["jobs"]
+    assert (job["ref"], job["employer"], job["fit"]) == (REF1, "Cs2 ITEC", "partial")
+    assert job["prescore"] == {"hits": ["Python"], "total": 15}
+    assert (job["matched_skills"], job["missing_skills"]) == (["Python"], ["C++"])
+    assert job["missing_dropped"] == 1  # Rust is not in the ad
+    assert job["rating_suspect"] is False  # one contradiction is not enough
     sentence = "Gute Deutsch- und Englischkenntnisse in Wort und Schrift"
-    assert result["items"][0]["languages"] == [
+    assert job["languages"] == [
         {
             "language": "German",
             "required_level": "B2",
@@ -442,16 +498,15 @@ def test_match_json_output(
             "sentence": sentence,
         },
     ]
-    assert result["stop_reason"] == "model_done"
-    assert result["report_skipped"] is False
-    assert [event["kind"] for event in result["events"]][-2:] == [
-        "model_call",
-        "report",
-    ]
-    assert "report: 1 jobs kept" in err
+    assert len(result["unrated"]) == 24
+    assert result["unrated"][0]["ref"] == "10001-1004060594-S"
+    assert result["unrated"][0]["languages"] == job["languages"]
+    kinds = [event["kind"] for event in result["events"]]
+    assert kinds == ["search"] * 4 + ["fetch", "prescore", "rating"]
+    assert "-> partial" in err
 
 
-def test_match_without_request_uses_the_profile(
+def test_profile_mode_rates_five_by_default(
     tmp_path: Path,
     load_fixture: Loader,
     monkeypatch: pytest.MonkeyPatch,
@@ -459,15 +514,48 @@ def test_match_without_request_uses_the_profile(
 ) -> None:
     monkeypatch.chdir(tmp_path)  # data/ here is a temporary folder
     save_profile(sample_profile(), Path("data/profile.json"))
-    patched = patch(monkeypatch, good_script(), ba_router(load_fixture))
+    script: list[ChatResult | Exception] = [rating_reply() for _ in range(5)]
+    patched = patch(monkeypatch, script, ba_router(load_fixture))
 
     assert cli.main(["match", "--model", "granite4.1:3b"]) == 0
     assert patched.model_name == "granite4.1:3b"
-    assert patched.model is not None
-    assert patched.model.received[0].messages[1] == UserMessage(
-        content="Find jobs as Softwareentwickler, Python-Entwickler, "
-        "Backend-Entwickler, Software Developer or Python Developer in Kiel."
+    assert patched.model is not None and len(patched.model.received) == 5
+    assert capsys.readouterr().out.startswith("found 25, read 25, rated 5\n")
+
+
+def test_request_mode_lets_the_model_search(
+    tmp_path: Path,
+    load_fixture: Loader,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    script: list[ChatResult | Exception] = [
+        reply("", search_call("Softwareentwickler")),
+        reply("Done."),
+        rating_reply(reason="Python matches."),
+    ]
+    patched = patch(monkeypatch, script, ba_router(load_fixture))
+    profile_path = write_profile(tmp_path)
+
+    argv = ["match", "--profile", str(profile_path), "--rate", "1", REQUEST]
+    assert cli.main(argv) == 0
+
+    out, err = capsys.readouterr()
+    assert out.splitlines()[0] == "found 25, read 25, rated 1"
+    events = err.splitlines()
+    assert "model call 1 (gather)" in events[0]
+    assert (
+        'search_jobs {"what": "Softwareentwickler", "where": "Kiel"}: ok' in (events[1])
     )
+    assert events[2].endswith("-> no tool call")
+    assert events[3].endswith("gathering stopped: model_done")
+    assert events[4].endswith("fetched 25 of 25 ads (25 found)")
+    assert "rating 1/1" in events[6]
+    assert patched.model is not None
+    gather_call = patched.model.received[0]
+    assert gather_call.messages[1] == UserMessage(content=REQUEST)
+    assert [spec.name for spec in gather_call.tools] == ["search_jobs"]
+    assert patched.model.received[2].tools == ()
 
 
 def test_match_without_city_needs_a_request(
@@ -478,7 +566,7 @@ def test_match_without_city_needs_a_request(
 ) -> None:
     no_city = sample_profile().model_copy(update={"city": None})
     profile_path = write_profile(tmp_path, no_city)
-    patched = patch(monkeypatch, good_script(), ba_router(load_fixture))
+    patched = patch(monkeypatch, [reply("Done.")], ba_router(load_fixture))
 
     assert cli.main(["match", "--profile", str(profile_path)]) == 2
     assert capsys.readouterr().err == (
@@ -487,7 +575,9 @@ def test_match_without_city_needs_a_request(
     )
     assert patched.model is None
 
+    # With a request, the model may stop without searching: nothing found.
     assert cli.main(["match", "--profile", str(profile_path), REQUEST]) == 0
+    assert capsys.readouterr().out == "found 0, read 0, rated 0\n\nNo jobs found.\n"
 
 
 def test_profile_then_match_keeps_the_cv_out(
@@ -502,8 +592,9 @@ def test_profile_then_match_keeps_the_cv_out(
     extraction = patch(monkeypatch, [draft_reply(sample_profile())])
     argv = ["profile", "--cv", str(SAMPLE_CV), "--out", str(profile_path)]
     assert cli.main(argv) == 0
-    matching = patch(monkeypatch, good_script(), ba_router(load_fixture))
-    assert cli.main(["match", "--profile", str(profile_path)]) == 0
+    script: list[ChatResult | Exception] = [rating_reply()]
+    matching = patch(monkeypatch, script, ba_router(load_fixture))
+    assert cli.main(["match", "--profile", str(profile_path), "--rate", "1"]) == 0
 
     assert extraction.model is not None and matching.model is not None
     extraction_prompt = extraction.model.received[0].messages[0].content
@@ -514,68 +605,45 @@ def test_profile_then_match_keeps_the_cv_out(
     assert_no_cv_text(*match_prompts, *capsys.readouterr())
 
 
-def test_cut_off_gathering_still_reports(
+def test_skipped_ratings_do_not_stop_the_run(
     tmp_path: Path,
     load_fixture: Loader,
     monkeypatch: pytest.MonkeyPatch,
     capsys: pytest.CaptureFixture[str],
 ) -> None:
     script: list[ChatResult | Exception] = [
-        reply("", search_call()),
-        reply("", details_call(REF1)),
         cut_off_reply(),
-        report_reply(report_item(REF1, reason="Python and FastAPI match.")),
+        reply("no JSON SECRET"),
+        rating_reply(reason="Python matches."),
     ]
     patch(monkeypatch, script, ba_router(load_fixture))
+    profile_path = write_profile(tmp_path)
 
-    assert cli.main(["match", "--profile", str(write_profile(tmp_path)), REQUEST]) == 0
+    assert cli.main(["match", "--profile", str(profile_path), "--rate", "3"]) == 0
     out, err = capsys.readouterr()
-    assert out.splitlines()[1].startswith("1  strong  Softwareentwickler")
+    assert out.splitlines()[0] == "found 25, read 25, rated 1 of 3 (2 skipped)"
+    assert out.splitlines()[3].startswith("1  strong")
     events = err.splitlines()
-    # The CLI runs on the real clock, so the duration is not checked here.
-    assert "model call 3 (gather): " in events[4]
-    assert events[4].endswith(
-        "3500 prompt tokens (3000 cached), 512 output -> cut off at the token limit"
+    assert events[6].endswith(
+        "3500 prompt tokens (3000 cached), 512 output "
+        "-> skipped: cut off at the token limit"
     )
-    assert events[5].endswith("gathering stopped: cut_off")
-    assert "model call 4 (report)" in events[6]
+    assert "-> skipped: invalid reply: Invalid JSON" in events[7]
+    assert "SECRET" not in out + err
 
 
-def test_no_details_fetched(
+def test_every_rating_skipped(
     tmp_path: Path,
     load_fixture: Loader,
     monkeypatch: pytest.MonkeyPatch,
     capsys: pytest.CaptureFixture[str],
 ) -> None:
-    script = [reply("", search_call()), reply("Done.")]
-    patch(monkeypatch, script, ba_router(load_fixture))
+    patch(monkeypatch, [cut_off_reply()], ba_router(load_fixture))
+    profile_path = write_profile(tmp_path)
 
-    assert cli.main(["match", "--profile", str(write_profile(tmp_path)), REQUEST]) == 0
-    out, err = capsys.readouterr()
-    # The search found jobs, so stdout must not claim that none match.
-    assert out == "No job details were fetched, so no job was rated.\n"
-    assert err.splitlines()[-1].endswith("report skipped: no job details were fetched")
-
-
-def test_report_kept_no_job(
-    tmp_path: Path,
-    load_fixture: Loader,
-    monkeypatch: pytest.MonkeyPatch,
-    capsys: pytest.CaptureFixture[str],
-) -> None:
-    script = [
-        reply("", search_call()),
-        reply("", details_call(REF1)),
-        reply("Done."),
-        report_reply(report_item("99999-1-S")),
-    ]
-    patch(monkeypatch, script, ba_router(load_fixture))
-
-    assert cli.main(["match", "--profile", str(write_profile(tmp_path)), REQUEST]) == 0
-    out, err = capsys.readouterr()
-    assert out == "No matching jobs found.\n"
-    assert err.splitlines()[-1].endswith(
-        f"report: 0 jobs kept, refs dropped: 99999-1-S, refs missing: {REF1}"
+    assert cli.main(["match", "--profile", str(profile_path), "--rate", "1"]) == 0
+    assert capsys.readouterr().out == (
+        "found 25, read 25, rated 0 of 1 (1 skipped)\n\nNo job was rated.\n"
     )
 
 
@@ -595,17 +663,40 @@ def test_one_failed_search_is_not_an_outage(
                 return httpx.Response(503)
         return good(request)
 
-    script = [
-        reply("", search_call()),
-        reply("", search_call("Softwareentwickler")),
-        reply("Done."),
-    ]
-    patch(monkeypatch, script, flaky)
+    patch(monkeypatch, [rating_reply()], flaky)
+    profile_path = write_profile(tmp_path)
 
-    assert cli.main(["match", "--profile", str(write_profile(tmp_path)), REQUEST]) == 0
+    assert cli.main(["match", "--profile", str(profile_path), "--rate", "1"]) == 0
     out, err = capsys.readouterr()
-    assert "search_jobs" in err and ": error," in err
-    assert out == "No job details were fetched, so no job was rated.\n"
+    assert err.splitlines()[0].endswith(
+        'search "Softwareentwickler" in Kiel (25 km): error'
+    )
+    assert out.startswith("found 25, read 25, rated 1\n")
+
+
+def test_failed_ads_are_counted(
+    tmp_path: Path,
+    load_fixture: Loader,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    good = ba_router(load_fixture)
+
+    def no_details(request: httpx.Request) -> httpx.Response:
+        if request.url.path.endswith("/pc/v6/jobs"):
+            return good(request)
+        return httpx.Response(503)
+
+    patched = patch(monkeypatch, [], no_details)
+
+    assert cli.main(["match", "--profile", str(write_profile(tmp_path))]) == 0
+    out, err = capsys.readouterr()
+    assert out == (
+        "found 25, read 0 (25 failed), rated 0\n\n"
+        "No job ads could be read, so no job was rated.\n"
+    )
+    assert f"fetched 0 of 25 ads (25 found), failed: {REF1}, " in err
+    assert patched.model is not None and patched.model.received == []
 
 
 # 4. match: runtime errors, exit 1
@@ -616,20 +707,16 @@ def test_job_board_outage(
     monkeypatch: pytest.MonkeyPatch,
     capsys: pytest.CaptureFixture[str],
 ) -> None:
-    script = [
-        reply("", search_call()),
-        reply("", search_call("Softwareentwickler")),
-        reply("Done."),
-    ]
-    patch(monkeypatch, script, lambda request: httpx.Response(503))
+    patched = patch(monkeypatch, [], lambda request: httpx.Response(503))
 
-    assert cli.main(["match", "--profile", str(write_profile(tmp_path)), REQUEST]) == 1
+    assert cli.main(["match", "--profile", str(write_profile(tmp_path))]) == 1
     out, err = capsys.readouterr()
     assert out == ""
     assert err.endswith(
         "job-match: error: the BA job board did not answer any request; "
         "try again later\n"
     )
+    assert patched.model is not None and patched.model.received == []
 
 
 @pytest.mark.parametrize(
@@ -646,29 +733,9 @@ def test_job_board_outage(
             "Shorten the profile or raise OLLAMA_NUM_CTX.\n",
             id="context-overflow",
         ),
-        pytest.param(
-            [
-                reply("", search_call()),
-                reply("", details_call(REF1)),
-                reply("Done."),
-                reply("no JSON here"),
-            ],
-            "job-match: error: The model's report is not valid: Invalid JSON",
-            id="invalid-report",
-        ),
-        pytest.param(
-            [
-                reply("", search_call()),
-                reply("", details_call(REF1)),
-                reply("Done."),
-                cut_off_reply(),
-            ],
-            "job-match: error: Reply from llama3.2:3b was cut off at the token "
-            "limit (done_reason 'length', num_predict=512, num_ctx=8192)\n",
-            id="cut-off-report",
-        ),
     ],
 )
+@pytest.mark.parametrize("request_mode", [False, True])
 def test_match_runtime_errors(
     tmp_path: Path,
     load_fixture: Loader,
@@ -676,10 +743,15 @@ def test_match_runtime_errors(
     capsys: pytest.CaptureFixture[str],
     script: list[ChatResult | Exception],
     expected: str,
+    request_mode: bool,
 ) -> None:
+    """In the gathering call of request mode, or in a rating call."""
     patched = patch(monkeypatch, script, ba_router(load_fixture))
+    argv = ["match", "--profile", str(write_profile(tmp_path))]
+    if request_mode:
+        argv.append(REQUEST)
 
-    assert cli.main(["match", "--profile", str(write_profile(tmp_path)), REQUEST]) == 1
+    assert cli.main(argv) == 1
     out, err = capsys.readouterr()
     assert out == ""
     assert expected in err
@@ -729,6 +801,28 @@ def test_empty_request(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> No
     profile_path = write_profile(tmp_path)
     assert exit_code(["match", "--profile", str(profile_path), "  "]) == 2
     assert "REQUEST must not be empty" in capsys.readouterr().err
+
+
+@pytest.mark.parametrize("value", ["0", "11", "x", "2.5"])
+def test_rate_is_one_to_ten(value: str, capsys: pytest.CaptureFixture[str]) -> None:
+    assert exit_code(["match", "--rate", value]) == 2
+    assert (
+        f"argument --rate: must be a whole number from 1 to 10, got {value!r}"
+        in capsys.readouterr().err
+    )
+
+
+@pytest.mark.parametrize("value", ["1", "10"])
+def test_rate_accepts_its_bounds(value: str) -> None:
+    args = cli.parse_args(["match", "--rate", value])
+    assert isinstance(args, cli.MatchArgs) and args.rate == int(value)
+    assert cli.parse_args(["match"]) == cli.MatchArgs(
+        profile=Path("data/profile.json"),
+        model=None,
+        json=False,
+        rate=5,
+        request=None,
+    )
 
 
 # 6. Both commands
@@ -802,7 +896,10 @@ def test_a_command_is_required(capsys: pytest.CaptureFixture[str]) -> None:
             ["match", "--help"],
             (
                 "profile from 'job-match profile' (default: data/profile.json)",
-                "(default: the profile's search terms in its city)",
+                "rate the best N jobs by pre-score, 1 to 10, one model call each "
+                "(default: 5)",
+                "the model turns it into searches (default: the profile's first "
+                "search terms in its city, searched without a model call)",
                 "print JSON",
             ),
             id="match",
@@ -872,19 +969,17 @@ def test_format_event_lines() -> None:
     model_call = ModelCallEvent(
         elapsed_s=12.34,
         step=2,
-        purpose="gather",
         duration_s=10.0,
         prompt_tokens=1500,
         cached_prompt_tokens=1200,
         output_tokens=25,
-        tool_calls=("get_job_details", "get_job_details"),
+        tool_calls=("search_jobs", "search_jobs"),
         cut_off=False,
     )
-    report_call = model_call.model_copy(update={"purpose": "report", "tool_calls": ()})
+    no_call = model_call.model_copy(update={"tool_calls": ()})
     cut_off = ModelCallEvent(
         elapsed_s=60.0,
         step=4,
-        purpose="gather",
         duration_s=60.0,
         prompt_tokens=3500,
         cached_prompt_tokens=3000,
@@ -895,8 +990,8 @@ def test_format_event_lines() -> None:
     tool_call = ToolCallEvent(
         elapsed_s=12.5,
         step=2,
-        name="get_job_details",
-        arguments={"ref": REF1},
+        name="search_jobs",
+        arguments={"what": "Koch", "where": "Kiel"},
         error=True,
         repeat=False,
         result_chars=80,
@@ -906,9 +1001,9 @@ def test_format_event_lines() -> None:
     )
     assert cli.format_event(model_call) == (
         "[  12.3 s] model call 2 (gather): 10.0 s, 1500 prompt tokens "
-        "(1200 cached), 25 output -> get_job_details, get_job_details"
+        "(1200 cached), 25 output -> search_jobs, search_jobs"
     )
-    assert cli.format_event(report_call).endswith("-> no tool call")
+    assert cli.format_event(no_call).endswith("-> no tool call")
     assert cli.format_event(cut_off) == (
         "[  60.0 s] model call 4 (gather): 60.0 s, 3500 prompt tokens "
         "(3000 cached), 512 output -> cut off at the token limit"
@@ -917,45 +1012,170 @@ def test_format_event_lines() -> None:
         "[  60.0 s] gathering stopped: cut_off"
     )
     assert cli.format_event(tool_call) == (
-        '[  12.5 s]   get_job_details {"ref": "13645-283946-S"}: error, 80 chars'
+        '[  12.5 s]   search_jobs {"what": "Koch", "where": "Kiel"}: error, 80 chars'
     )
     assert cli.format_event(repeat_call) == (
-        '[  12.5 s]   get_job_details {"ref": "13645-283946-S"}: repeat, 300 chars'
+        '[  12.5 s]   search_jobs {"what": "Koch", "where": "Kiel"}: repeat, 300 chars'
     )
     assert cli.format_event(StopEvent(elapsed_s=30.0, reason="time_budget")) == (
         "[  30.0 s] gathering stopped: time_budget"
     )
-    assert cli.format_event(ReportSkippedEvent(elapsed_s=10.0)) == (
-        "[  10.0 s] report skipped: no job details were fetched"
+
+
+STATS = CallStats(
+    duration_s=31.24, prompt_tokens=1480, cached_prompt_tokens=402, output_tokens=96
+)
+
+
+def test_format_pipeline_event_lines() -> None:
+    search = SearchEvent(
+        elapsed_s=1.0,
+        what="Python-Entwickler",
+        where="Kiel",
+        radius_km=25,
+        results=25,
+        total=140,
+        error=False,
     )
-    report = ReportEvent(
-        elapsed_s=150.0, items_kept=1, refs_dropped=(), refs_missing=("2-S",)
+    assert cli.format_event(search) == (
+        '[   1.0 s] search "Python-Entwickler" in Kiel (25 km): 25 of 140'
     )
-    assert cli.format_event(report) == (
-        "[ 150.0 s] report: 1 jobs kept, refs dropped: none, refs missing: 2-S"
+    failed = search.model_copy(update={"error": True, "results": 0, "total": 0})
+    assert cli.format_event(failed).endswith("(25 km): error")
+    fetch = FetchEvent(
+        elapsed_s=20.0, found=40, picked=30, read=30, failed=(), not_read=0
     )
-    report = ReportEvent(
-        elapsed_s=99.0, items_kept=2, refs_dropped=("1-S", "2-S"), refs_missing=()
+    assert cli.format_event(fetch) == "[  20.0 s] fetched 30 of 30 ads (40 found)"
+    short = fetch.model_copy(update={"read": 18, "failed": ("1-S", "2-S")})
+    short = short.model_copy(update={"not_read": 10})
+    assert cli.format_event(short) == (
+        "[  20.0 s] fetched 18 of 30 ads (40 found), failed: 1-S, 2-S, "
+        "10 not read (time budget)"
     )
-    assert cli.format_event(report) == (
-        "[  99.0 s] report: 2 jobs kept, refs dropped: 1-S, 2-S, refs missing: none"
+    prescore = PrescoreEvent(elapsed_s=20.0, ads=30, with_hits=12, best=6, skills=15)
+    assert cli.format_event(prescore) == (
+        "[  20.0 s] pre-score: 12 of 30 ads name a profile skill, best 6/15"
     )
+    rating = RatingEvent(
+        elapsed_s=51.3,
+        index=2,
+        count=5,
+        ref="1-S",
+        stats=STATS,
+        fit="partial",
+        suspect=False,
+    )
+    assert cli.format_event(rating) == (
+        "[  51.3 s] rating 2/5 1-S: 31.2 s, 1480 prompt tokens (402 cached), "
+        "96 output -> partial"
+    )
+    suspect = rating.model_copy(update={"fit": "weak", "suspect": True})
+    assert cli.format_event(suspect).endswith("96 output -> weak (suspect)")
+    skipped = RatingSkippedEvent(
+        elapsed_s=51.3,
+        index=2,
+        count=5,
+        ref="1-S",
+        reason="cut off at the token limit",
+        stats=STATS,
+    )
+    assert cli.format_event(skipped).endswith(
+        "96 output -> skipped: cut off at the token limit"
+    )
+    stop = RatingStopEvent(elapsed_s=590.0, rated=3, count=5)
+    assert cli.format_event(stop) == (
+        "[ 590.0 s] rating stopped: time budget, 3 of 5 tried"
+    )
+
+
+def _counts(**changes: Any) -> Counts:
+    # Any: field values of several types, checked by the model.
+    base: dict[str, Any] = {
+        "mode": "profile",
+        "ba_calls": 30,
+        "ba_errors": 0,
+        "found": 24,
+        "read": 24,
+        "failed": 0,
+        "not_read": 0,
+        "to_rate": 5,
+        "rated": 5,
+        "skipped": 0,
+        "rating_stop": "done",
+    }
+    return Counts.model_validate(base | changes)
+
+
+@pytest.mark.parametrize(
+    ("changes", "expected"),
+    [
+        ({}, "found 24, read 24, rated 5"),
+        ({"read": 23, "failed": 1}, "found 24, read 23 (1 failed), rated 5"),
+        (
+            {"read": 13, "not_read": 10, "rated": 0, "rating_stop": "time_budget"},
+            "found 24, read 13 (10 not read, time budget), rated 0 of 5, time budget",
+        ),
+        (
+            {"read": 12, "failed": 2, "not_read": 10},
+            "found 24, read 12 (2 failed, 10 not read, time budget), rated 5",
+        ),
+        (
+            {"rated": 3, "rating_stop": "time_budget"},
+            "found 24, read 24, rated 3 of 5, time budget",
+        ),
+        (
+            {"rated": 2, "skipped": 1, "rating_stop": "time_budget"},
+            "found 24, read 24, rated 2 of 5 (1 skipped), time budget",
+        ),
+        ({"rated": 4, "skipped": 1}, "found 24, read 24, rated 4 of 5 (1 skipped)"),
+        (
+            {"found": 0, "read": 0, "to_rate": 0, "rated": 0},
+            "found 0, read 0, rated 0",
+        ),
+    ],
+)
+def test_format_counts(changes: dict[str, Any], expected: str) -> None:
+    assert cli.format_counts(_counts(**changes)) == expected
 
 
 def _item(
     languages: tuple[LanguageCheck, ...] = (), city: str | None = None
-) -> ReportItem:
-    return ReportItem(
+) -> RatedJob:
+    return RatedJob(
         ref="1-S",
-        fit="weak",
         title="Data Engineer",
         employer="Beispiel AG",
         city=city,
+        prescore=Prescore(hits=("SQL", "Python", "pandas", "Docker"), total=12),
+        fit="weak",
         matched_skills=(),
         missing_skills=(),
+        missing_dropped=0,
+        rating_suspect=False,
         reason="Few overlaps.",
         languages=languages,
     )
+
+
+def _result(counts: Counts, jobs: tuple[RatedJob, ...]) -> MatchResult:
+    return MatchResult(counts=counts, jobs=jobs, unrated=(), events=(), duration_s=1.0)
+
+
+def test_format_result() -> None:
+    table = cli.format_result(_result(_counts(rated=1, to_rate=1), (_item(),)))
+    assert table.splitlines()[:3] == [
+        "found 24, read 24, rated 1",
+        "",
+        "#  fit   skills  title          employer     city  languages  reason",
+    ]
+    nothing = _counts(found=0, read=0, to_rate=0, rated=0)
+    assert cli.format_result(_result(nothing, ())).endswith("\n\nNo jobs found.")
+    unread = _counts(read=0, failed=24, to_rate=0, rated=0)
+    assert cli.format_result(_result(unread, ())).endswith(
+        "\n\nNo job ads could be read, so no job was rated."
+    )
+    skipped = _counts(rated=0, skipped=5)
+    assert cli.format_result(_result(skipped, ())).endswith("\n\nNo job was rated.")
 
 
 def _check(
@@ -982,7 +1202,14 @@ def _check(
 def test_format_table_without_city_and_languages() -> None:
     # "-" for no requirement found, never "no gap".
     assert cli.format_table([_item()]).splitlines()[1] == (
-        "1  weak  Data Engineer  Beispiel AG  -     -          Few overlaps."
+        "1  weak  4/12    Data Engineer  Beispiel AG  -     -          Few overlaps."
+    )
+
+
+def test_format_table_marks_a_suspect_rating() -> None:
+    suspect = _item().model_copy(update={"rating_suspect": True})
+    assert cli.format_table([suspect]).splitlines()[1] == (
+        "1  weak?  4/12    Data Engineer  Beispiel AG  -     -          Few overlaps."
     )
 
 

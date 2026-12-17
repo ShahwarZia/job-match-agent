@@ -1,0 +1,269 @@
+"""One match run: the agent only where judgment helps, code everywhere else.
+
+1. Searches. Profile mode (no request): code searches the profile's first
+   search terms in its city, without a model call. Request mode: the agent
+   turns the request into searches with ``search_jobs``.
+2. Fetch every ad found: deduplicated, at most ``max_ads``, round-robin
+   across the searches, one after another.
+3. Pre-score every ad by the profile skills it names, and check its
+   language requirements against the profile.
+4. Rate the top ``rate`` ads by pre-score, one model call each, while the
+   time budget allows another call as long as the last one.
+5. Order: fit (strong, partial, weak), then pre-score.
+"""
+
+import time
+from collections.abc import Callable, Sequence
+
+from jobsuche_client import JobSummary
+
+from job_match_agent.agent.limits import AgentLimits
+from job_match_agent.agent.loop import gather
+from job_match_agent.board import JobBoard
+from job_match_agent.budget import Budget
+from job_match_agent.language.check import LanguageCheck, check_languages
+from job_match_agent.llm.chat import ChatModel
+from job_match_agent.pipeline.events import (
+    Counts,
+    FetchEvent,
+    MatchEvent,
+    MatchResult,
+    Mode,
+    PrescoreEvent,
+    RatingEvent,
+    RatingSkippedEvent,
+    RatingStop,
+    RatingStopEvent,
+    UnratedJob,
+)
+from job_match_agent.pipeline.fetch import fetch_ads, found_refs, pick_refs
+from job_match_agent.pipeline.limits import DEFAULT_MATCH_LIMITS, MatchLimits
+from job_match_agent.pipeline.prescore import Prescored, prescore_ads, top
+from job_match_agent.pipeline.rate import (
+    FIT_ORDER,
+    RatedJob,
+    Skipped,
+    rate_job,
+    rating_schema,
+    rating_system_prompt,
+)
+from job_match_agent.pipeline.search import profile_searches, run_searches
+from job_match_agent.profile.model import Profile
+from job_match_agent.tools.results import first_city
+from job_match_agent.tools.search import SearchTools
+
+_Results = tuple[tuple[JobSummary, ...], ...]
+
+
+def _ignore(event: MatchEvent) -> None:
+    """Default ``on_event``: drop the event."""
+
+
+async def run_match(
+    model: ChatModel,
+    board: JobBoard,
+    profile: Profile,
+    request: str | None,
+    *,
+    limits: MatchLimits = DEFAULT_MATCH_LIMITS,
+    on_event: Callable[[MatchEvent], None] = _ignore,
+    clock: Callable[[], float] = time.monotonic,
+) -> MatchResult:
+    """Run one match. ``request`` None is profile mode, which needs a city.
+
+    The model sees ``profile`` and one ad at a time, never the CV.
+    ``OllamaError`` propagates; BA failures are counted; a rating reply that
+    is cut off or invalid skips that job only.
+    """
+    if request is None and profile.city is None:
+        raise ValueError("profile mode needs a city in the profile")
+    budget = Budget(limits.time_budget_s, clock)
+    events: list[MatchEvent] = []
+
+    def emit(event: MatchEvent) -> None:
+        events.append(event)
+        on_event(event)
+
+    # 1. Searches.
+    mode: Mode = "profile" if request is None else "request"
+    if request is None:
+        searched = await run_searches(
+            board,
+            profile_searches(profile, limits),
+            size=limits.search_results,
+            budget=budget,
+            emit=emit,
+        )
+        results, search_calls, search_errors = (
+            searched.results,
+            searched.calls,
+            searched.errors,
+        )
+    else:
+        results, search_calls, search_errors = await _request_searches(
+            model, board, profile, request, limits, budget, emit
+        )
+
+    # 2. Fetch every ad found.
+    refs = pick_refs(results, limits.max_ads)
+    fetched = await fetch_ads(board, refs, budget=budget)
+    emit(
+        FetchEvent(
+            elapsed_s=budget.elapsed(),
+            found=found_refs(results),
+            picked=len(refs),
+            read=len(fetched.ads),
+            failed=fetched.failed,
+            not_read=len(fetched.not_read),
+        )
+    )
+
+    # 3. Pre-score and language check, on the untrimmed ad text.
+    prescored = prescore_ads(fetched.ads, profile.skills)
+    languages = {
+        item.ad.ref: check_languages(profile.languages, item.ad.details.description)
+        for item in prescored
+    }
+    scores = [item.prescore.score for item in prescored]
+    emit(
+        PrescoreEvent(
+            elapsed_s=budget.elapsed(),
+            ads=len(prescored),
+            with_hits=sum(1 for score in scores if score),
+            best=max(scores, default=0),
+            skills=len(profile.skills),
+        )
+    )
+
+    # 4. Rate the top ads.
+    ranked = top(prescored, len(prescored))
+    chosen = ranked[: limits.rate]
+    rated, skipped, rating_stop = await _rate(
+        model, profile, chosen, languages, budget, emit
+    )
+
+    # 5. Order: fit, then pre-score (chosen is in pre-score order; sorted is
+    # stable).
+    jobs = sorted(rated, key=lambda job: FIT_ORDER[job.fit])
+    rated_refs = {job.ref for job in jobs}
+    unrated = [
+        _unrated(item, languages[item.ad.ref])
+        for item in ranked
+        if item.ad.ref not in rated_refs
+    ]
+    counts = Counts(
+        mode=mode,
+        ba_calls=search_calls + len(refs) - len(fetched.not_read),
+        ba_errors=search_errors + len(fetched.failed),
+        found=found_refs(results),
+        read=len(fetched.ads),
+        failed=len(fetched.failed),
+        not_read=len(fetched.not_read),
+        to_rate=len(chosen),
+        rated=len(jobs),
+        skipped=skipped,
+        rating_stop=rating_stop,
+    )
+    return MatchResult(
+        counts=counts,
+        jobs=tuple(jobs),
+        unrated=tuple(unrated),
+        events=tuple(events),
+        duration_s=budget.elapsed(),
+    )
+
+
+async def _request_searches(
+    model: ChatModel,
+    board: JobBoard,
+    profile: Profile,
+    request: str,
+    limits: MatchLimits,
+    budget: Budget,
+    emit: Callable[[MatchEvent], None],
+) -> tuple[_Results, int, int]:
+    """The agent's searches: their jobs, BA calls and BA errors."""
+    tools = SearchTools(
+        board,
+        max_searches=limits.gather_searches,
+        search_size=limits.search_results,
+        shown_results=limits.shown_results,
+    )
+    await gather(
+        model,
+        tools,
+        profile,
+        request,
+        limits=AgentLimits(max_model_calls=limits.gather_calls),
+        budget=budget,
+        on_event=emit,
+    )
+    return tools.results, tools.job_board_calls, tools.job_board_errors
+
+
+async def _rate(
+    model: ChatModel,
+    profile: Profile,
+    chosen: Sequence[Prescored],
+    languages: dict[str, tuple[LanguageCheck, ...]],
+    budget: Budget,
+    emit: Callable[[MatchEvent], None],
+) -> tuple[list[RatedJob], int, RatingStop]:
+    """One call per chosen ad. A call starts only while the time left is
+    more than the last call took, so the run ends near its budget."""
+    schema = rating_schema(profile.skills)
+    system = rating_system_prompt(profile, schema)
+    rated: list[RatedJob] = []
+    skipped = 0
+    last_s = 0.0
+    count = len(chosen)
+    for index, item in enumerate(chosen, start=1):
+        if budget.left() <= last_s:
+            emit(
+                RatingStopEvent(
+                    elapsed_s=budget.elapsed(), rated=index - 1, count=count
+                )
+            )
+            return rated, skipped, "time_budget"
+        started = budget.elapsed()
+        outcome = await rate_job(model, system, schema, item, profile.skills)
+        last_s = budget.elapsed() - started
+        ref = item.ad.ref
+        if isinstance(outcome, Skipped):
+            skipped += 1
+            emit(
+                RatingSkippedEvent(
+                    elapsed_s=budget.elapsed(),
+                    index=index,
+                    count=count,
+                    ref=ref,
+                    reason=outcome.reason,
+                    stats=outcome.stats,
+                )
+            )
+            continue
+        rated.append(outcome.job.model_copy(update={"languages": languages[ref]}))
+        emit(
+            RatingEvent(
+                elapsed_s=budget.elapsed(),
+                index=index,
+                count=count,
+                ref=ref,
+                stats=outcome.stats,
+                fit=outcome.job.fit,
+                suspect=outcome.job.rating_suspect,
+            )
+        )
+    return rated, skipped, "done"
+
+
+def _unrated(item: Prescored, languages: tuple[LanguageCheck, ...]) -> UnratedJob:
+    details = item.ad.details
+    return UnratedJob(
+        ref=item.ad.ref,
+        title=details.title,
+        employer=details.employer,
+        city=first_city(details),
+        prescore=item.prescore,
+        languages=languages,
+    )

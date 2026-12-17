@@ -5,7 +5,6 @@ entries it dropped.
 """
 
 import re
-import unicodedata
 from collections.abc import Callable, Hashable, Sequence
 from dataclasses import dataclass
 
@@ -23,43 +22,16 @@ from job_match_agent.profile.model import (
     ProfileError,
     Role,
 )
+from job_match_agent.text import normalize, phrase_pattern
 
 # The check
 
 
-_DASHES = (
-    "\N{HYPHEN}\N{NON-BREAKING HYPHEN}\N{FIGURE DASH}"
-    "\N{EN DASH}\N{EM DASH}\N{MINUS SIGN}"
-)
-_SINGLE_QUOTES = (
-    "\N{LEFT SINGLE QUOTATION MARK}\N{RIGHT SINGLE QUOTATION MARK}"
-    "\N{SINGLE LOW-9 QUOTATION MARK}\N{SINGLE HIGH-REVERSED-9 QUOTATION MARK}"
-    "\N{SINGLE LEFT-POINTING ANGLE QUOTATION MARK}"
-    "\N{SINGLE RIGHT-POINTING ANGLE QUOTATION MARK}"
-)
-_DOUBLE_QUOTES = (
-    "\N{LEFT DOUBLE QUOTATION MARK}\N{RIGHT DOUBLE QUOTATION MARK}"
-    "\N{DOUBLE LOW-9 QUOTATION MARK}\N{DOUBLE HIGH-REVERSED-9 QUOTATION MARK}"
-    "\N{LEFT-POINTING DOUBLE ANGLE QUOTATION MARK}"
-    "\N{RIGHT-POINTING DOUBLE ANGLE QUOTATION MARK}"
-)
-_TYPOGRAPHY = str.maketrans(
-    dict.fromkeys(_DASHES, "-")
-    | dict.fromkeys(_SINGLE_QUOTES, "'")
-    | dict.fromkeys(_DOUBLE_QUOTES, '"')
-)
 _YEAR = re.compile(r"(?<!\d)\d{4}(?!\d)")
 _CONTACT_MARKS = ("@", "://", "www.")
 # Company legal forms as whole words, on normalized text. Not "SE": it is
 # also in "Java SE".
 _LEGAL_FORM = re.compile(r"(?<!\w)(?:gmbh|ag|kg|e\. ?v\.|ltd|inc|llc)(?!\w)")
-
-
-def normalize(text: str) -> str:
-    """NFKC, dashes and quotes made plain, casefolded, all whitespace (line
-    breaks included) collapsed to single spaces."""
-    plain = unicodedata.normalize("NFKC", text).translate(_TYPOGRAPHY)
-    return " ".join(plain.casefold().split())
 
 
 class CvText:
@@ -70,10 +42,8 @@ class CvText:
         self.years = frozenset(int(year) for year in _YEAR.findall(cv_text))
 
     def contains(self, phrase: str) -> bool:
-        """``phrase`` occurs as a whole phrase: no word character right before
-        or after it. Unlike ``\\b``, this also works for "C++" or ".NET"."""
-        pattern = rf"(?<!\w){re.escape(normalize(phrase))}(?!\w)"
-        return re.search(pattern, self._text) is not None
+        """``phrase`` occurs as a whole phrase: see ``job_match_agent.text``."""
+        return phrase_pattern(phrase).search(self._text) is not None
 
 
 @dataclass(frozen=True)

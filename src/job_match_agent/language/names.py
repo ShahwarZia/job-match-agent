@@ -16,7 +16,7 @@ import unicodedata
 from dataclasses import dataclass
 from typing import Literal
 
-# A plain alias, not a ``type`` statement, like the report's Fit.
+# A plain alias, not a ``type`` statement, like the rating's Fit.
 LanguageName = Literal[
     "German",
     "English",

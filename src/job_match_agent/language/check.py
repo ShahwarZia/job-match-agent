@@ -20,7 +20,7 @@ from job_match_agent.language.levels import Level, level_from_text, rank
 from job_match_agent.language.names import LanguageName, language_from_name
 from job_match_agent.profile.model import Language
 
-# A plain alias, not a ``type`` statement, like the report's Fit.
+# A plain alias, not a ``type`` statement, like the rating's Fit.
 Verdict = Literal["ok", "gap", "unclear"]
 
 

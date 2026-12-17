@@ -16,7 +16,7 @@ from fakes import (
 )
 from pydantic import JsonValue
 
-from job_match_agent.agent import default_request, profile_text
+from job_match_agent.agent import profile_text
 from job_match_agent.cv import read_cv
 from job_match_agent.llm import (
     ReplyCutOffError,
@@ -583,14 +583,3 @@ def test_profile_text_years_levels_and_empty_fields() -> None:
     assert profile_text(profile) == (
         "Roles: A (until 2019); B (ongoing)\nLanguages: Polnisch"
     )
-
-
-def test_default_request() -> None:
-    profile = sample_profile()
-    assert default_request(profile) == (
-        "Find jobs as Softwareentwickler, Python-Entwickler, Backend-Entwickler, "
-        "Software Developer or Python Developer in Kiel."
-    )
-    one_term = profile.model_copy(update={"search_terms": ("Koch",)})
-    assert default_request(one_term) == "Find jobs as Koch in Kiel."
-    assert default_request(profile.model_copy(update={"city": None})) is None

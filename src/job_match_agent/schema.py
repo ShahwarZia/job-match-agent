@@ -1,7 +1,7 @@
 """JSON schemas and validation messages for the model.
 
-Schemas go to the model as tool parameters and inside the report prompt, so
-they are kept flat and free of the ``title`` keys Pydantic adds.
+Schemas go to the model as tool parameters and inside prompts, so they are
+kept flat and free of the ``title`` keys Pydantic adds.
 """
 
 from pydantic import BaseModel, JsonValue, ValidationError
