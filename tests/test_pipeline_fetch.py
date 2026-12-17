@@ -83,7 +83,7 @@ def test_limits_reject_zero(field: str) -> None:
 
 @pytest.mark.parametrize(
     ("field", "value"),
-    [("search_results", 501), ("rate", MAX_RATE + 1), ("gather_calls", 1)],
+    [("search_results", 501), ("rate", MAX_RATE + 1)],
 )
 def test_limits_upper_and_lower_bounds(field: str, value: int) -> None:
     with pytest.raises(ValueError, match=field):

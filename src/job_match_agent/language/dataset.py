@@ -29,7 +29,7 @@ from job_match_agent.language.names import LANGUAGES, LanguageName, broad_langua
 from job_match_agent.language.sentences import split_sentences
 from job_match_agent.schema import compact_errors
 
-# A plain alias, not a ``type`` statement, like the report's Fit. One
+# A plain alias, not a ``type`` statement, like the rating's Fit. One
 # Literal, not Level | Literal["unclear"]: errors then name the field only.
 LabelLevel = Literal["A1", "A2", "B1", "B2", "C1", "C2", "unclear"]
 

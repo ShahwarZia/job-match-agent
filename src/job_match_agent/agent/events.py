@@ -1,10 +1,8 @@
-"""What a run reports: one typed event per step, and the run's result."""
+"""What ``gather`` reports: one typed event per model call and tool call,
+and why it stopped."""
 
-from typing import Annotated, Literal
+from typing import Literal
 
-from pydantic import Field
-
-from job_match_agent.agent.report import ReportItem
 from job_match_agent.base import _Frozen
 from job_match_agent.llm.chat import JsonObject
 
@@ -18,7 +16,6 @@ class ModelCallEvent(_Frozen):
     kind: Literal["model_call"] = "model_call"
     elapsed_s: float
     step: int
-    purpose: Literal["gather", "report"]
     duration_s: float
     prompt_tokens: int
     cached_prompt_tokens: int
@@ -44,32 +41,4 @@ class StopEvent(_Frozen):
     reason: StopReason
 
 
-class ReportSkippedEvent(_Frozen):
-    """No job details were fetched, so there was no report call."""
-
-    kind: Literal["report_skipped"] = "report_skipped"
-    elapsed_s: float
-
-
-class ReportEvent(_Frozen):
-    kind: Literal["report"] = "report"
-    elapsed_s: float
-    items_kept: int
-    refs_dropped: tuple[str, ...]
-    refs_missing: tuple[str, ...]  # fetched, but no item kept
-
-
-GatherEvent = ModelCallEvent | ToolCallEvent | StopEvent  # what ``gather`` emits
-
-AgentEvent = Annotated[
-    ModelCallEvent | ToolCallEvent | StopEvent | ReportSkippedEvent | ReportEvent,
-    Field(discriminator="kind"),
-]
-
-
-class AgentResult(_Frozen):
-    items: tuple[ReportItem, ...]
-    events: tuple[AgentEvent, ...]
-    stop_reason: StopReason
-    report_skipped: bool  # no job details were fetched, so no job was rated
-    duration_s: float
+GatherEvent = ModelCallEvent | ToolCallEvent | StopEvent

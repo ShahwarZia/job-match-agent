@@ -369,7 +369,7 @@ def format_event(event: MatchEvent) -> str:
             else ", ".join(event.tool_calls) or "no tool call"
         )
         return (
-            f"{prefix} model call {event.step} ({event.purpose}): "
+            f"{prefix} model call {event.step} (gather): "
             f"{event.duration_s:.1f} s, {event.prompt_tokens} prompt tokens "
             f"({event.cached_prompt_tokens} cached), {event.output_tokens} output "
             f"-> {calls}"

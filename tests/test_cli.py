@@ -968,19 +968,17 @@ def test_format_event_lines() -> None:
     model_call = ModelCallEvent(
         elapsed_s=12.34,
         step=2,
-        purpose="gather",
         duration_s=10.0,
         prompt_tokens=1500,
         cached_prompt_tokens=1200,
         output_tokens=25,
-        tool_calls=("get_job_details", "get_job_details"),
+        tool_calls=("search_jobs", "search_jobs"),
         cut_off=False,
     )
     no_call = model_call.model_copy(update={"tool_calls": ()})
     cut_off = ModelCallEvent(
         elapsed_s=60.0,
         step=4,
-        purpose="gather",
         duration_s=60.0,
         prompt_tokens=3500,
         cached_prompt_tokens=3000,
@@ -991,8 +989,8 @@ def test_format_event_lines() -> None:
     tool_call = ToolCallEvent(
         elapsed_s=12.5,
         step=2,
-        name="get_job_details",
-        arguments={"ref": REF1},
+        name="search_jobs",
+        arguments={"what": "Koch", "where": "Kiel"},
         error=True,
         repeat=False,
         result_chars=80,
@@ -1002,7 +1000,7 @@ def test_format_event_lines() -> None:
     )
     assert cli.format_event(model_call) == (
         "[  12.3 s] model call 2 (gather): 10.0 s, 1500 prompt tokens "
-        "(1200 cached), 25 output -> get_job_details, get_job_details"
+        "(1200 cached), 25 output -> search_jobs, search_jobs"
     )
     assert cli.format_event(no_call).endswith("-> no tool call")
     assert cli.format_event(cut_off) == (
@@ -1013,10 +1011,10 @@ def test_format_event_lines() -> None:
         "[  60.0 s] gathering stopped: cut_off"
     )
     assert cli.format_event(tool_call) == (
-        '[  12.5 s]   get_job_details {"ref": "13645-283946-S"}: error, 80 chars'
+        '[  12.5 s]   search_jobs {"what": "Koch", "where": "Kiel"}: error, 80 chars'
     )
     assert cli.format_event(repeat_call) == (
-        '[  12.5 s]   get_job_details {"ref": "13645-283946-S"}: repeat, 300 chars'
+        '[  12.5 s]   search_jobs {"what": "Koch", "where": "Kiel"}: repeat, 300 chars'
     )
     assert cli.format_event(StopEvent(elapsed_s=30.0, reason="time_budget")) == (
         "[  30.0 s] gathering stopped: time_budget"
