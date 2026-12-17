@@ -46,6 +46,27 @@ def test_load_errors_do_not_quote_the_file(tmp_path: Path) -> None:
     assert "SECRET" not in str(error.value)
 
 
+class _Pair(BaseModel):
+    city: str
+    year: int
+
+
+def test_load_errors_one_per_line(tmp_path: Path) -> None:
+    path = tmp_path / "pair.json"
+    path.write_text('{"city": 1, "year": "x"}', encoding="utf-8")
+    with pytest.raises(DatasetError) as error:
+        load_file(path, _Pair)
+    head, city, year = error.value.lines()
+    assert head == f"{path}:"
+    assert city == "  city: Input should be a valid string"
+    assert year.startswith("  year: Input should be a valid integer")
+    assert str(error.value) == f"{path}: " + "; ".join(error.value.problems)
+
+
+def test_an_error_without_problems_is_one_line() -> None:
+    assert DatasetError("x.json: not UTF-8 text").lines() == ["x.json: not UTF-8 text"]
+
+
 @pytest.mark.anyio
 async def test_one_call_per_second_also_after_a_failure() -> None:
     clock = FakeClock()

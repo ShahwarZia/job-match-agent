@@ -100,7 +100,11 @@ def test_labels_and_ads_must_match() -> None:
     check_same_ads(_ads("A", "B"), _labels("B", "A"))
     with pytest.raises(DatasetError) as error:
         check_same_ads(_ads("A", "B", "C"), _labels("A", "D"))
-    assert str(error.value) == "ads without a label: B, C; labels without an ad: D"
+    assert error.value.lines() == [
+        "the labels do not match the ads:",
+        "  ads without a label: B, C",
+        "  labels without an ad: D",
+    ]
 
 
 def test_the_sample_profile_is_the_one_in_samples() -> None:

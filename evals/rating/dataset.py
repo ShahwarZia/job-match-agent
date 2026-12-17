@@ -147,7 +147,7 @@ def check_same_ads(ads: AdsFile, labels: LabelsFile) -> None:
         if refs
     ]
     if problems:
-        raise DatasetError("; ".join(problems))
+        raise DatasetError("the labels do not match the ads", problems)
 
 
 def describe(labels: LabelsFile) -> str:

@@ -26,7 +26,8 @@ def main(argv: Sequence[str] | None = None) -> int:
     try:
         labels = load_labels(args.file)
     except DatasetError as exc:
-        print(f"check_labels: error: {exc}", file=sys.stderr)
+        first, *rest = exc.lines()
+        print(f"check_labels: error: {first}", *rest, sep="\n", file=sys.stderr)
         return 1
     print(f"{args.file}:")
     print("\n".join(f"  {line}" for line in describe(labels)))

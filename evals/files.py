@@ -1,15 +1,33 @@
 """Reading and writing the experiments' data files."""
 
 import os
+from collections.abc import Sequence
 from pathlib import Path
 
 from pydantic import BaseModel, ValidationError
 
-from job_match_agent.schema import compact_errors
+from job_match_agent.schema import error_lines
 
 
 class DatasetError(Exception):
-    """A data file cannot be used. Never contains a sentence or an ad text."""
+    """A data file cannot be used. Never contains a sentence or an ad text.
+
+    ``what`` names the file or the problem; ``problems``, if any, are the
+    details, joined by "; " in the message and one per line in ``lines``.
+    """
+
+    def __init__(self, what: str, problems: Sequence[str] = ()) -> None:
+        message = f"{what}: {'; '.join(problems)}" if problems else what
+        super().__init__(message)
+        self.what = what
+        self.problems = tuple(problems)
+
+    def lines(self) -> list[str]:
+        """The message for a terminal: ``what``, then one indented line per
+        problem."""
+        if not self.problems:
+            return [self.what]
+        return [f"{self.what}:", *(f"  {problem}" for problem in self.problems)]
 
 
 def load_file[M: BaseModel](path: Path, model: type[M]) -> M:
@@ -26,7 +44,7 @@ def load_file[M: BaseModel](path: Path, model: type[M]) -> M:
     try:
         return model.model_validate_json(text)
     except ValidationError as exc:
-        raise DatasetError(f"{path}: {compact_errors(exc)}") from None
+        raise DatasetError(str(path), error_lines(exc)) from None
 
 
 def write_new(path: Path, model: BaseModel) -> None:

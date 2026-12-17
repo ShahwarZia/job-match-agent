@@ -53,9 +53,14 @@ def compact_errors(exc: ValidationError) -> str:
     Input values are left out because they may quote the model's output,
     which may quote the CV.
     """
-    return "; ".join(
+    return "; ".join(error_lines(exc))
+
+
+def error_lines(exc: ValidationError) -> list[str]:
+    """One ``field: message`` per error, without the input values."""
+    return [
         f"{'.'.join(str(part) for part in error['loc'])}: {error['msg']}"
         if error["loc"]
         else error["msg"]
         for error in exc.errors(include_url=False)
-    )
+    ]
