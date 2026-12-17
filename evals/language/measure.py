@@ -1,10 +1,10 @@
 """Measure the language parser against a labeled set.
 
-    uv run python scripts/measure_language.py --set dev
-    uv run python scripts/measure_language.py --set holdout
+    uv run python -m evals.language.measure --set dev
+    uv run python -m evals.language.measure --set holdout
 
 Prints the counts per outcome (correct, unclear, missed, wrong; see
-``score`` in ``language/dataset.py``). For dev it also prints each outcome
+``score`` in ``dataset.py``). For dev it also prints each outcome
 that is not correct, with its sentence. For holdout it prints the counts
 only, never a sentence: holdout is measured once, unseen. Claude runs this
 with ``--set dev`` only.
@@ -17,8 +17,7 @@ import sys
 from collections.abc import Sequence
 from pathlib import Path
 
-from job_match_agent.language.ad import Requirement
-from job_match_agent.language.dataset import (
+from evals.language.dataset import (
     OUTCOMES,
     DatasetError,
     Label,
@@ -27,21 +26,22 @@ from job_match_agent.language.dataset import (
     measure,
     tally,
 )
+from job_match_agent.language.ad import Requirement
 
-FIXTURES = Path(__file__).resolve().parents[1] / "tests" / "fixtures" / "language"
+LABELS = Path(__file__).resolve().parent  # dev.json and holdout.json
 
 
 def main(argv: Sequence[str] | None = None) -> int:
     parser = argparse.ArgumentParser(
-        prog="measure_language", description="Measure the language parser."
+        prog="measure", description="Measure the language parser."
     )
     parser.add_argument("--set", required=True, choices=("dev", "holdout"))
     args = parser.parse_args(argv)
-    path = FIXTURES / f"{args.set}.json"
+    path = LABELS / f"{args.set}.json"
     try:
         labels = load_labels(path)
     except DatasetError as exc:
-        print(f"measure_language: error: {exc}", file=sys.stderr)
+        print(f"measure: error: {exc}", file=sys.stderr)
         return 1
     measured = measure(labels)
     counts = tally(measured)

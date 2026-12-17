@@ -7,14 +7,14 @@ jobsuche-client and a local Ollama model.
 - Install: `uv sync`
 - Lint: `uv run ruff check`
 - Format: `uv run ruff format`
-- Type check: `uv run mypy src tests scripts`
+- Type check: `uv run mypy src tests scripts evals`
 - Tests: `uv run pytest`
-- Coverage: `uv run pytest --cov=job_match_agent --cov-branch --cov-report=term-missing --cov-fail-under=100`
+- Coverage: `uv run pytest --cov=job_match_agent --cov=evals --cov-branch --cov-report=term-missing --cov-fail-under=100`
 - Run (needs Ollama and the BA API; I run it myself): profile mode `uv run job-match match --profile samples/profile_sample.json`, request mode `uv run job-match match --profile samples/profile_sample.json "Python developer near Kiel"`.
 - Extract a profile (needs Ollama; I run it myself): `uv run job-match profile --cv samples/cv_sample.md --out data/sample_profile.json`. Never `data/profile.json`: that is my real profile.
-- Measure the language parser: `uv run python scripts/measure_language.py --set dev`. Claude runs it with `--set dev` only; `--set holdout` is mine.
-- Check a label file: `uv run python scripts/check_labels.py tests/fixtures/language/dev.json`. Claude runs it on `dev.json` only.
-- Collect language sentences (needs the BA; I run it myself): `uv run python scripts/collect_language_sentences.py`.
+- Measure the language parser: `uv run python -m evals.language.measure --set dev`. Claude runs it with `--set dev` only; `--set holdout` is mine.
+- Check a label file: `uv run python -m evals.language.check_labels evals/language/dev.json`. Claude runs it on `dev.json` only.
+- Collect language sentences (needs the BA; I run it myself): `uv run python -m evals.language.collect`.
 
 ## Workflow rules
 - Propose a plan before editing files. Wait for my approval.
@@ -71,8 +71,11 @@ One responsibility per file, under `src/job_match_agent/`. Each folder's `__init
 - `language/mentions.py`: which words name a language, and language groups (`find_groups`).
 - `language/ad.py`: binding levels to groups, clauses, merging; `sentence_requirements`, `ad_requirements`.
 - `language/check.py`: `LanguageCheck`, `profile_levels`, `verdict`, `check_languages`.
-- `language/dataset.py`: the label file format and `load_labels`, collection (`collect`, the personal-data filter, `is_holdout`), scoring (`score`, `measure`, `tally`).
 - `language/` never imports from `agent/`, `tools/` or `pipeline/`. `agent/` never imports from `pipeline/`; `pipeline/` imports from all of them.
+
+`evals/` holds the experiments that measure the tool, one folder each; it is not shipped, and `src/` never imports from it. Run its scripts from the repo root with `python -m`. Its entry scripts (arguments, clients, printing) are left out of the coverage in `pyproject.toml`; every other module counts toward the 100%. Tests import from the defining module (`from evals.language.dataset import score`).
+- `evals/language/dataset.py`: the label file format and `load_labels`, collection (`collect`, the personal-data filter, `is_holdout`), scoring (`score`, `measure`, `tally`).
+- `evals/language/collect.py`, `check_labels.py`, `measure.py`: the entry scripts.
 
 ## Ollama
 - Ollama 0.40.x runs on Windows, CPU only. From WSL it is at `http://127.0.0.1:11434`.
@@ -200,12 +203,12 @@ One responsibility per file, under `src/job_match_agent/`. Each folder's `__init
   - The wording table is an assumption, and "Gute Kommunikationsfähigkeiten in Deutsch" reads the level of the skill as the level of the language.
 
 ## Language dataset
-- `tests/fixtures/language/dev.json` and `holdout.json`: real sentences from BA ads that name a language, labeled by me. Each entry: `id` (start of the sentence's SHA-256), `ref`, `sentence`, `labels` (`language`, `level` A1 to C2 or "unclear", `optional`), in sentence order; two labels of one language pair in order. The labeling rules are in the docstring of `scripts/collect_language_sentences.py`.
+- `evals/language/dev.json` and `evals/language/holdout.json`: real sentences from BA ads that name a language, labeled by me. Each entry: `id` (start of the sentence's SHA-256), `ref`, `sentence`, `labels` (`language`, `level` A1 to C2 or "unclear", `optional`), in sentence order; two labels of one language pair in order. The labeling rules are in the docstring of `evals/language/collect.py`.
 - Collection (`collect`): about 40 ads from 10 queries, Germany-wide, at most one BA request per second; sentences that the broad match finds; personal data dropped (email, web address, phone numbers, and Tel, Telefon, Phone, Mobil, Handy, Fax as whole words); repeats dropped across both files. The split goes by a stable hash of the employer (`is_holdout`, about one in three), so one employer's template sentences stay in one file. The script refuses to overwrite either file.
 - Loading (`load_labels`) is strict: no null, no unknown language, level or field, unique ids. Errors name the path and field, never a sentence.
 - Scoring (`score`), per sentence and language, labels and found requirements paired in order: correct (same level, "unclear" included, and same optional flag); unclear (found unclear where the label has a level, or found unclear without a label); missed (a label left over); wrong (everything else). `test_dev_has_no_wrong` asserts zero wrong on dev.
 - Dev, 2026-12-17: 59 sentences, 86 labels; correct 86, unclear 0, missed 0, wrong 0. The parser was built on dev, so this number is fitted; the holdout number is the honest one.
-- Never open `holdout.json` and never run anything that reads it. Never edit `dev.json` or `holdout.json`: only I label them. A word known only from holdout never goes into the word lists, tests or this file.
+- Never open `evals/language/holdout.json` and never run anything that reads it. Never edit `dev.json` or `holdout.json`: only I label them. A word known only from holdout never goes into the word lists, tests or this file.
 
 ## CLI
 - Two subcommands; the old form `job-match --cv PATH REQUEST` is gone and fails with "argument COMMAND: invalid choice" (exit 2).
@@ -241,7 +244,7 @@ One responsibility per file, under `src/job_match_agent/`. Each folder's `__init
 
 ## Privacy
 - Never read, print, log or commit a real CV or anything under `data/`.
-- Tests and demos use fictional data only. One exception: `tests/fixtures/language/` holds real sentences from public BA job ads, collected without personal data (see "Language dataset").
+- Tests and demos use fictional data only. One exception: `evals/language/` holds real sentences from public BA job ads, collected without personal data (see "Language dataset").
 - The CV reaches the model once, in the extraction call of `job-match profile`. Match runs see only the profile, plus one public ad per rating call: no name, no contact details, no employer. Only search terms and the place leave the PC as BA queries. A test runs `profile` then `match` and checks that no match prompt contains the sample CV's email or employer.
 
 ## Tests

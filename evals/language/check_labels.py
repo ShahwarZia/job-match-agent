@@ -1,6 +1,6 @@
 """Check a label file and print its counts, never a sentence.
 
-    uv run python scripts/check_labels.py FILE
+    uv run python -m evals.language.check_labels FILE
 
 Loads FILE with the strict label model (no null, no unknown language, level
 or field, unique ids) and prints the counts of sentences, labels, levels and
@@ -13,7 +13,7 @@ import sys
 from collections.abc import Sequence
 from pathlib import Path
 
-from job_match_agent.language.dataset import DatasetError, describe, load_labels
+from evals.language.dataset import DatasetError, describe, load_labels
 
 
 def main(argv: Sequence[str] | None = None) -> int:

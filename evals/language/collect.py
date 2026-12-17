@@ -1,15 +1,15 @@
 """Collect real ad sentences that name a language, for labeling.
 
-    uv run python scripts/collect_language_sentences.py [--queries Q ...]
+    uv run python -m evals.language.collect [--queries Q ...]
         [--ads 40] [--per-query N] [--search-size 25] [--out-dir DIR]
 
 Searches the BA job board Germany-wide, one search per query, and fetches
 details until each query has its share of ads with a description, at most
-one BA request per second. The package does the rest (see
-``job_match_agent.language.dataset.collect``): sentences the broad match
-finds, without email or web addresses, phone numbers or repeats, split into
-dev.json and holdout.json by a stable hash of the employer. Refuses to
-overwrite either file. Needs the BA, so the user runs it, not Claude.
+one BA request per second. ``collect`` in ``evals/language/dataset.py`` does
+the rest: sentences the broad match finds, without email or web addresses,
+phone numbers or repeats, split into dev.json and holdout.json by a stable
+hash of the employer. Refuses to overwrite either file. Needs the BA, so the
+user runs it, not Claude.
 
 Labeling rules, for both files:
 
@@ -36,7 +36,7 @@ Labeling rules, for both files:
 - Languages are German, English, French, Spanish, Italian, Dutch, Polish,
   Russian, Ukrainian, Turkish, Arabic, Danish, Swedish, Portuguese and
   Chinese; any other fails loading, so tell Claude to add it.
-- Check each file afterwards: uv run python scripts/check_labels.py FILE
+- Check each file afterwards: uv run python -m evals.language.check_labels FILE
 
 Exit codes: 0 written; 1 no ad with a description was found; 2 arguments,
 or a file exists already.
@@ -53,7 +53,7 @@ from pathlib import Path
 
 from jobsuche_client import JobDetails, JobsucheClient, JobsucheError, SearchResult
 
-from job_match_agent.language.dataset import Ad, collect, collection_json
+from evals.language.dataset import Ad, collect, collection_json
 
 DEFAULT_QUERIES = (
     "Softwareentwickler",
@@ -67,7 +67,7 @@ DEFAULT_QUERIES = (
     "Kundenservice",
     "Kaufmann Büromanagement",
 )
-DEFAULT_OUT_DIR = Path("tests/fixtures/language")
+DEFAULT_OUT_DIR = Path("evals/language")
 MIN_INTERVAL_S = 1.0  # between BA requests
 BA_TIMEOUT_S = 15.0
 
@@ -133,7 +133,7 @@ async def fetch_ads(
 
 def main(argv: Sequence[str] | None = None) -> int:
     parser = argparse.ArgumentParser(
-        prog="collect_language_sentences",
+        prog="collect",
         description="Collect ad sentences that name a language, for labeling.",
     )
     parser.add_argument("--queries", nargs="+", default=list(DEFAULT_QUERIES))

@@ -1,7 +1,7 @@
 """The labeled language dataset: its file format, loading, and collection.
 
-Two files, ``tests/fixtures/language/dev.json`` and ``holdout.json``, hold
-real ad sentences that name a language. Each sentence carries labels: the
+Two files, ``dev.json`` and ``holdout.json`` in this folder, hold real ad
+sentences that name a language. Each sentence carries labels: the
 requirements a careful reader takes from it. The patterns are built on dev;
 holdout is measured once at the end, so its number is the honest one.
 ``score`` compares the parser's requirements with the labels.
