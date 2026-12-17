@@ -59,6 +59,8 @@ class ReportEvent(_Frozen):
     refs_missing: tuple[str, ...]  # fetched, but no item kept
 
 
+GatherEvent = ModelCallEvent | ToolCallEvent | StopEvent  # what ``gather`` emits
+
 AgentEvent = Annotated[
     ModelCallEvent | ToolCallEvent | StopEvent | ReportSkippedEvent | ReportEvent,
     Field(discriminator="kind"),

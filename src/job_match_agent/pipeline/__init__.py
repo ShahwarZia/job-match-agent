@@ -1,6 +1,19 @@
 """The match run: searches, fetching every ad, pre-score and rating."""
 
-from job_match_agent.pipeline.events import SearchEvent
+from job_match_agent.pipeline.events import (
+    Counts,
+    FetchEvent,
+    MatchEvent,
+    MatchResult,
+    Mode,
+    PrescoreEvent,
+    RatingEvent,
+    RatingSkippedEvent,
+    RatingStop,
+    RatingStopEvent,
+    SearchEvent,
+    UnratedJob,
+)
 from job_match_agent.pipeline.fetch import (
     Fetched,
     FetchedAd,
@@ -8,7 +21,11 @@ from job_match_agent.pipeline.fetch import (
     found_refs,
     pick_refs,
 )
-from job_match_agent.pipeline.limits import DEFAULT_MATCH_LIMITS, Budget, MatchLimits
+from job_match_agent.pipeline.limits import (
+    DEFAULT_MATCH_LIMITS,
+    MAX_RATE,
+    MatchLimits,
+)
 from job_match_agent.pipeline.prescore import (
     Prescore,
     Prescored,
@@ -37,6 +54,7 @@ from job_match_agent.pipeline.rate import (
     rating_schema,
     rating_system_prompt,
 )
+from job_match_agent.pipeline.run import run_match
 from job_match_agent.pipeline.search import (
     Search,
     Searched,
@@ -48,25 +66,36 @@ __all__ = [
     "DEFAULT_MATCH_LIMITS",
     "FIT_ORDER",
     "MAX_MISSING_CHARS",
+    "MAX_RATE",
     "MAX_REASON_CHARS",
     "MAX_SKILLS",
     "RATE_DESCRIPTION_CHARS",
     "RATING_NUM_PREDICT",
     "SCHEMA_REASON_CHARS",
-    "Budget",
     "CallStats",
+    "Counts",
+    "FetchEvent",
     "Fetched",
     "FetchedAd",
     "Fit",
+    "MatchEvent",
     "MatchLimits",
+    "MatchResult",
+    "Mode",
     "Prescore",
+    "PrescoreEvent",
     "Prescored",
     "Rated",
     "RatedJob",
+    "RatingEvent",
+    "RatingSkippedEvent",
+    "RatingStop",
+    "RatingStopEvent",
     "Search",
     "SearchEvent",
     "Searched",
     "Skipped",
+    "UnratedJob",
     "ad_text",
     "cut_reason",
     "fetch_ads",
@@ -80,6 +109,7 @@ __all__ = [
     "rating_prompt",
     "rating_schema",
     "rating_system_prompt",
+    "run_match",
     "run_searches",
     "top",
 ]

@@ -1,4 +1,10 @@
-"""The agent loop: gather jobs with tools, then a report checked by code.
+"""The agent loops.
+
+``gather`` (request mode of a match run): the model turns the request into
+searches with ``search_jobs``; the run fetches and rates the jobs.
+
+``run_agent`` (the old flow): gather jobs with tools, then a report checked
+by code.
 
 1. Gathering: the model calls tools until it replies without a tool call,
    the call limit is reached, the time left is only the report reserve, or a
@@ -13,11 +19,12 @@
 
 import time
 from collections.abc import Callable, Sequence
-from typing import Literal
+from typing import Literal, Protocol
 
 from job_match_agent.agent.events import (
     AgentEvent,
     AgentResult,
+    GatherEvent,
     ModelCallEvent,
     ReportEvent,
     ReportSkippedEvent,
@@ -33,10 +40,12 @@ from job_match_agent.agent.limits import (
 from job_match_agent.agent.prompts import (
     add_reminder,
     drop_reminder,
+    gather_system_prompt,
     report_prompt,
     system_prompt,
 )
 from job_match_agent.agent.report import _check_facts, parse_report, report_schema
+from job_match_agent.budget import Budget
 from job_match_agent.language.check import check_languages
 from job_match_agent.llm.chat import (
     ChatModel,
@@ -46,6 +55,7 @@ from job_match_agent.llm.chat import (
     ReplyCutOffError,
     SystemMessage,
     ToolCall,
+    ToolMessage,
     ToolSpec,
     UserMessage,
 )
@@ -205,12 +215,92 @@ async def run_agent(
     )
 
 
+async def gather(
+    model: ChatModel,
+    tools: Tools,
+    profile: Profile,
+    request: str,
+    *,
+    limits: AgentLimits,
+    budget: Budget,
+    on_event: Callable[[GatherEvent], None] = _ignore,
+) -> StopReason:
+    """Request mode: the model turns ``request`` into searches, and nothing
+    else. At most ``limits.max_model_calls`` calls; it ends when the model
+    replies without a tool call, a limit is reached, the time budget is
+    spent, or a reply is cut off at the token limit (its tool calls are
+    lost). The searches' jobs stay in ``tools``.
+
+    The model sees ``profile``, never the CV. ``OllamaError`` propagates.
+    """
+    messages: list[Message] = [
+        SystemMessage(content=gather_system_prompt(profile)),
+        UserMessage(content=request),
+    ]
+    specs = tools.specs()
+    stop_reason: StopReason = "max_calls"
+    for step in range(1, limits.max_model_calls + 1):
+        if budget.spent():
+            stop_reason = "time_budget"
+            break
+        add_reminder(messages, step, limits)
+        called_at = budget.elapsed()
+        try:
+            result = await model.chat(tuple(messages), specs, None)
+        except ReplyCutOffError as exc:
+            on_event(_model_call(step, budget, called_at, exc, ()))
+            stop_reason = "cut_off"
+            break
+        calls = tuple(call.name for call in result.message.tool_calls)
+        on_event(_model_call(step, budget, called_at, result, calls))
+        messages.append(result.message)
+        if not result.message.tool_calls:
+            stop_reason = "model_done"
+            break
+        await _run_tool_calls(
+            tools, result.message.tool_calls, messages, step, on_event, budget.elapsed
+        )
+    on_event(StopEvent(elapsed_s=budget.elapsed(), reason=stop_reason))
+    return stop_reason
+
+
+def _model_call(
+    step: int,
+    budget: Budget,
+    called_at: float,
+    stats: ChatResult | ReplyCutOffError,
+    tool_calls: tuple[str, ...],
+) -> ModelCallEvent:
+    return ModelCallEvent(
+        elapsed_s=budget.elapsed(),
+        step=step,
+        purpose="gather",
+        duration_s=budget.elapsed() - called_at,
+        prompt_tokens=stats.prompt_tokens,
+        cached_prompt_tokens=stats.cached_prompt_tokens,
+        output_tokens=stats.output_tokens,
+        tool_calls=tool_calls,
+        cut_off=isinstance(stats, ReplyCutOffError),
+    )
+
+
+class Tools(Protocol):
+    """What the loop needs of a tool set."""
+
+    @property
+    def repeated_calls(self) -> int: ...
+
+    def specs(self) -> tuple[ToolSpec, ...]: ...
+
+    async def dispatch(self, call: ToolCall) -> ToolMessage: ...
+
+
 async def _run_tool_calls(
-    tools: JobTools,
+    tools: Tools,
     calls: Sequence[ToolCall],
     messages: list[Message],
     step: int,
-    emit: Callable[[AgentEvent], None],
+    emit: Callable[[ToolCallEvent], None],
     elapsed: Callable[[], float],
 ) -> None:
     """Run the model's tool calls in order. Each result goes to ``messages``

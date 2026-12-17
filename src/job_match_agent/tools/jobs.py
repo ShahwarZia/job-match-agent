@@ -26,8 +26,7 @@ from job_match_agent.tools.notes import (
     repeat_search_note,
 )
 from job_match_agent.tools.results import _job_board_error, _to_json, first_city
-
-MAX_PAGE_SIZE = 500  # JobsucheClient.search accepts size 1 to 500
+from job_match_agent.tools.search import MAX_PAGE_SIZE
 
 
 class JobTools:

@@ -14,9 +14,10 @@ from fakes import (
 from jobsuche_client import JobsucheClient, JobSummary
 
 from job_match_agent.board import JobBoard
+from job_match_agent.budget import Budget
 from job_match_agent.pipeline import (
     DEFAULT_MATCH_LIMITS,
-    Budget,
+    MAX_RATE,
     FetchedAd,
     MatchLimits,
     Search,
@@ -51,21 +52,42 @@ def test_the_client_is_a_job_board() -> None:
 
 def test_default_limits() -> None:
     assert DEFAULT_MATCH_LIMITS == MatchLimits(
-        time_budget_s=600.0, profile_searches=4, search_results=25, max_ads=30
+        time_budget_s=600.0,
+        profile_searches=4,
+        search_results=25,
+        max_ads=30,
+        rate=5,
+        gather_calls=3,
+        gather_searches=2,
+        shown_results=10,
     )
 
 
 @pytest.mark.parametrize(
-    "field", ["time_budget_s", "profile_searches", "search_results", "max_ads"]
+    "field",
+    [
+        "time_budget_s",
+        "profile_searches",
+        "search_results",
+        "max_ads",
+        "rate",
+        "gather_calls",
+        "gather_searches",
+        "shown_results",
+    ],
 )
 def test_limits_reject_zero(field: str) -> None:
     with pytest.raises(ValueError, match=field):
         MatchLimits.model_validate({field: 0})
 
 
-def test_search_results_fit_one_ba_page() -> None:
-    with pytest.raises(ValueError, match="search_results"):
-        MatchLimits(search_results=501)
+@pytest.mark.parametrize(
+    ("field", "value"),
+    [("search_results", 501), ("rate", MAX_RATE + 1), ("gather_calls", 1)],
+)
+def test_limits_upper_and_lower_bounds(field: str, value: int) -> None:
+    with pytest.raises(ValueError, match=field):
+        MatchLimits.model_validate({field: value})
 
 
 def test_budget_counts_from_its_start() -> None:

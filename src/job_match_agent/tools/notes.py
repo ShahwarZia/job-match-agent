@@ -25,6 +25,13 @@ def repeat_details_note(ref: str, next_steps: str) -> str:
     )
 
 
+def search_next_steps(*, searches: int, max_searches: int) -> str:
+    """The calls still possible with only ``search_jobs``."""
+    if searches < max_searches:
+        return "Next: search with other words, or reply without a tool call."
+    return "No more searches are possible in this run, so reply without a tool call."
+
+
 def next_steps(
     *,
     seen: Iterable[str],

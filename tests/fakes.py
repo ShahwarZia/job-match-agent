@@ -241,6 +241,24 @@ def details_call(ref: str) -> ToolCall:
     return ToolCall(name="get_job_details", arguments={"ref": ref})
 
 
+def rating_reply(
+    fit: str = "strong",
+    *,
+    matched: Sequence[str] = ("Python",),
+    missing: Sequence[str] = (),
+    reason: str = "Good match.",
+    prompt_tokens: int = 1500,
+) -> ChatResult:
+    """A scripted rating reply for one job."""
+    content = {
+        "fit": fit,
+        "matched_skills": list(matched),
+        "missing_skills": list(missing),
+        "reason": reason,
+    }
+    return reply(json.dumps(content), prompt_tokens=prompt_tokens)
+
+
 def report_reply(*items: JsonObject) -> ChatResult:
     """A scripted report reply: ``{"items": [...]}`` as the message content."""
     return reply(json.dumps({"items": list(items)}))

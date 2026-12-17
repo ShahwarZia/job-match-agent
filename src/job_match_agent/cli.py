@@ -4,11 +4,12 @@
 the CV, extracts a profile in one model call and saves it for review. That
 call is the only one that sees the CV.
 
-``job-match match [--profile PATH] [--model NAME] [--json] [REQUEST]`` runs
-the agent on the profile.
+``job-match match [--profile PATH] [--model NAME] [--rate N] [--json]
+[REQUEST]`` searches with the profile (or turns REQUEST into searches),
+reads every ad found and rates the best N, one model call each.
 
-Trace lines go to stderr; the profile or the report goes to stdout. The CV
-text is never printed.
+Trace lines go to stderr; the profile, or the counts line and the jobs, go
+to stdout. The CV text is never printed.
 
 Exit codes: 0 success, 1 runtime error (Ollama, the BA, the model's reply,
 writing the profile), 2 usage error (arguments, CV file, profile file,
@@ -25,20 +26,29 @@ from pathlib import Path
 
 from jobsuche_client import JobsucheClient
 
-from job_match_agent.agent.events import (
-    AgentEvent,
-    ModelCallEvent,
-    ReportSkippedEvent,
-    StopEvent,
-    ToolCallEvent,
-)
-from job_match_agent.agent.loop import run_agent
-from job_match_agent.agent.prompts import default_request
-from job_match_agent.agent.report import AgentError, ReportItem
+from job_match_agent.agent.events import ModelCallEvent, ToolCallEvent
 from job_match_agent.cv import MAX_CV_CHARS, CvError, read_cv
 from job_match_agent.language.check import LanguageCheck
 from job_match_agent.llm.chat import ReplyCutOffError
 from job_match_agent.llm.ollama import ContextOverflowError, OllamaChat, OllamaError
+from job_match_agent.pipeline.events import (
+    Counts,
+    FetchEvent,
+    MatchEvent,
+    MatchResult,
+    PrescoreEvent,
+    RatingEvent,
+    RatingSkippedEvent,
+    RatingStopEvent,
+    SearchEvent,
+)
+from job_match_agent.pipeline.limits import (
+    DEFAULT_MATCH_LIMITS,
+    MAX_RATE,
+    MatchLimits,
+)
+from job_match_agent.pipeline.rate import RATING_NUM_PREDICT, RatedJob
+from job_match_agent.pipeline.run import run_match
 from job_match_agent.profile.extract import (
     PROFILE_NUM_PREDICT,
     Extraction,
@@ -51,14 +61,15 @@ from job_match_agent.profile.store import (
     load_profile,
     save_profile,
 )
-from job_match_agent.tools.jobs import JobTools
 
 EXIT_OK = 0
 EXIT_RUNTIME = 1
 EXIT_USAGE = 2
 BA_TIMEOUT_S = 15.0
-MATCH_NUM_PREDICT = 512  # the report bounds in agent/report.py are sized for this
-NOTHING_RATED = "No job details were fetched, so no job was rated."
+DEFAULT_RATE = DEFAULT_MATCH_LIMITS.rate
+NO_JOBS = "No jobs found."
+NOTHING_READ = "No job ads could be read, so no job was rated."
+NOTHING_RATED = "No job was rated."
 UNCLEAR_SENTENCE_CHARS = 120  # an unclear requirement's ad sentence below the table
 MODEL_HELP = "Ollama model (default: OLLAMA_MODEL or llama3.2:3b)"
 
@@ -76,7 +87,8 @@ class MatchArgs:
     profile: Path
     model: str | None
     json: bool
-    request: str | None  # None: built from the profile
+    rate: int
+    request: str | None  # None: profile mode
 
 
 def main(argv: Sequence[str] | None = None) -> int:
@@ -138,13 +150,24 @@ def parse_args(argv: Sequence[str] | None) -> ProfileArgs | MatchArgs:
         help=f"profile from 'job-match profile' (default: {DEFAULT_PROFILE_PATH})",
     )
     match.add_argument("--model", help=MODEL_HELP)
+    match.add_argument(
+        "--rate",
+        type=_rate_count,
+        default=DEFAULT_RATE,
+        metavar="N",
+        help=(
+            f"rate the best N jobs by pre-score, 1 to {MAX_RATE}, one model "
+            f"call each (default: {DEFAULT_RATE})"
+        ),
+    )
     match.add_argument("--json", action="store_true", help="print JSON")
     match.add_argument(
         "request",
         nargs="?",
         help=(
-            "what you are looking for, e.g. 'Python developer near Kiel' "
-            "(default: the profile's search terms in its city)"
+            "what you are looking for, e.g. 'Python developer near Kiel'; the "
+            "model turns it into searches (default: the profile's first search "
+            "terms in its city, searched without a model call)"
         ),
     )
     namespace = parser.parse_args(argv)
@@ -161,8 +184,21 @@ def parse_args(argv: Sequence[str] | None) -> ProfileArgs | MatchArgs:
         profile=namespace.profile,
         model=namespace.model,
         json=namespace.json,
+        rate=namespace.rate,
         request=namespace.request,
     )
+
+
+def _rate_count(text: str) -> int:
+    try:
+        count = int(text)
+    except ValueError:
+        count = 0
+    if not 1 <= count <= MAX_RATE:
+        raise argparse.ArgumentTypeError(
+            f"must be a whole number from 1 to {MAX_RATE}, got {text!r}"
+        )
+    return count
 
 
 def _profile_command(args: ProfileArgs) -> int:
@@ -195,20 +231,19 @@ def _profile_command(args: ProfileArgs) -> int:
 def _match_command(args: MatchArgs) -> int:
     try:
         profile = load_profile(args.profile)
-        request = args.request or default_request(profile)
-        if request is None:
+        if args.request is None and profile.city is None:
             raise ProfileError(
                 f"{args.profile}: the profile has no city; add one or give a REQUEST"
             )
-        model = _make_model(args.model, MATCH_NUM_PREDICT)
+        model = _make_model(args.model, RATING_NUM_PREDICT)
     except (ProfileError, ValueError) as exc:
         _error(str(exc))
         return EXIT_USAGE
     try:
-        return asyncio.run(_run(model, profile, request, args))
+        return asyncio.run(_run(model, profile, args))
     except ContextOverflowError as exc:
         _error(f"{exc}\nShorten the profile or raise OLLAMA_NUM_CTX.")
-    except (OllamaError, ReplyCutOffError, AgentError) as exc:
+    except OllamaError as exc:
         _error(str(exc))
     return EXIT_RUNTIME
 
@@ -237,28 +272,96 @@ def format_extraction(extraction: Extraction) -> str:
     return "\n".join([call, *(entry.line() for entry in extraction.dropped)])
 
 
-async def _run(
-    model: OllamaChat, profile: Profile, request: str, args: MatchArgs
-) -> int:
+async def _run(model: OllamaChat, profile: Profile, args: MatchArgs) -> int:
     async with model, _make_client() as client:
-        tools = JobTools(client)
-        result = await run_agent(model, tools, profile, request, on_event=_print_event)
-    if tools.job_board_calls and tools.job_board_errors == tools.job_board_calls:
+        result = await run_match(
+            model,
+            client,
+            profile,
+            args.request,
+            limits=MatchLimits(rate=args.rate),
+            on_event=_print_event,
+        )
+    counts = result.counts
+    if counts.ba_calls and counts.ba_errors == counts.ba_calls:
         _error("the BA job board did not answer any request; try again later")
         return EXIT_RUNTIME
     if args.json:
         print(result.model_dump_json(indent=2))
-    elif result.report_skipped:
-        # The search may have found jobs; none was rated without details.
-        print(NOTHING_RATED)
     else:
-        print(format_table(result.items))
+        print(format_result(result))
     return EXIT_OK
 
 
-def format_event(event: AgentEvent) -> str:
+def format_result(result: MatchResult) -> str:
+    """The counts line, then the table or why there is none."""
+    counts = result.counts
+    if not counts.found:
+        body = NO_JOBS
+    elif not counts.read:
+        body = NOTHING_READ
+    elif not result.jobs:
+        body = NOTHING_RATED
+    else:
+        body = format_table(result.jobs)
+    return f"{format_counts(counts)}\n\n{body}"
+
+
+def format_counts(counts: Counts) -> str:
+    """ "found 24, read 23 (1 failed), rated 5", with what fell short."""
+    read_notes = []
+    if counts.failed:
+        read_notes.append(f"{counts.failed} failed")
+    if counts.not_read:
+        read_notes.append(f"{counts.not_read} not read, time budget")
+    read = f"read {counts.read}" + (f" ({', '.join(read_notes)})" if read_notes else "")
+    rated = f"rated {counts.rated}"
+    if counts.rated != counts.to_rate:
+        rated += f" of {counts.to_rate}"
+    if counts.skipped:
+        rated += f" ({counts.skipped} skipped)"
+    if counts.rating_stop == "time_budget":
+        rated += ", time budget"
+    return f"found {counts.found}, {read}, {rated}"
+
+
+def format_event(event: MatchEvent) -> str:
     """One line per event, for stderr."""
     prefix = f"[{event.elapsed_s:6.1f} s]"
+    if isinstance(event, SearchEvent):
+        what = json.dumps(event.what, ensure_ascii=False)
+        place = f"in {event.where} ({event.radius_km} km)"
+        found = "error" if event.error else f"{event.results} of {event.total}"
+        return f"{prefix} search {what} {place}: {found}"
+    if isinstance(event, FetchEvent):
+        failed = f", failed: {', '.join(event.failed)}" if event.failed else ""
+        not_read = (
+            f", {event.not_read} not read (time budget)" if event.not_read else ""
+        )
+        return (
+            f"{prefix} fetched {event.read} of {event.picked} ads "
+            f"({event.found} found){failed}{not_read}"
+        )
+    if isinstance(event, PrescoreEvent):
+        return (
+            f"{prefix} pre-score: {event.with_hits} of {event.ads} ads name a "
+            f"profile skill, best {event.best}/{event.skills}"
+        )
+    if isinstance(event, RatingEvent | RatingSkippedEvent):
+        stats = event.stats
+        call = (
+            f"{prefix} rating {event.index}/{event.count} {event.ref}: "
+            f"{stats.duration_s:.1f} s, {stats.prompt_tokens} prompt tokens "
+            f"({stats.cached_prompt_tokens} cached), {stats.output_tokens} output"
+        )
+        if isinstance(event, RatingEvent):
+            return f"{call} -> {event.fit}"
+        return f"{call} -> skipped: {event.reason}"
+    if isinstance(event, RatingStopEvent):
+        return (
+            f"{prefix} rating stopped: time budget, {event.rated} of "
+            f"{event.count} tried"
+        )
     if isinstance(event, ModelCallEvent):
         calls = (
             "cut off at the token limit"
@@ -277,27 +380,19 @@ def format_event(event: AgentEvent) -> str:
         return (
             f"{prefix}   {event.name} {arguments}: {status}, {event.result_chars} chars"
         )
-    if isinstance(event, StopEvent):
-        return f"{prefix} gathering stopped: {event.reason}"
-    if isinstance(event, ReportSkippedEvent):
-        return f"{prefix} report skipped: no job details were fetched"
-    dropped = ", ".join(event.refs_dropped) or "none"
-    missing = ", ".join(event.refs_missing) or "none"
-    return (
-        f"{prefix} report: {event.items_kept} jobs kept, refs dropped: {dropped}, "
-        f"refs missing: {missing}"
-    )
+    return f"{prefix} gathering stopped: {event.reason}"
 
 
-def format_table(items: Sequence[ReportItem]) -> str:
-    """Plain table: rank, fit, title, employer, city, languages, reason; then
-    one line per unclear language requirement, with its ad sentence."""
-    if not items:
-        return "No matching jobs found."
-    rows = [("#", "fit", "title", "employer", "city", "languages", "reason")] + [
+def format_table(items: Sequence[RatedJob]) -> str:
+    """Plain table: rank, fit, skills (pre-score as hits/profile skills),
+    title, employer, city, languages, reason; then one line per unclear
+    language requirement, with its ad sentence."""
+    header = ("#", "fit", "skills", "title", "employer", "city", "languages", "reason")
+    rows = [header] + [
         (
             str(rank),
             item.fit,
+            f"{item.prescore.score}/{item.prescore.total}",
             _clip(item.title, 45),
             _clip(item.employer, 25),
             item.city or "-",
@@ -307,11 +402,12 @@ def format_table(items: Sequence[ReportItem]) -> str:
         for rank, item in enumerate(items, start=1)
     ]
     # The last column (reason) is not padded.
-    widths = [max(len(row[column]) for row in rows) for column in range(6)]
+    last = len(header) - 1
+    widths = [max(len(row[column]) for row in rows) for column in range(last)]
     lines = []
     for row in rows:
         cells = [cell.ljust(width) for cell, width in zip(row, widths, strict=False)]
-        lines.append("  ".join([*cells, row[6]]))
+        lines.append("  ".join([*cells, row[last]]))
     unclear = [
         f"row {rank}, {check.language}: {_clip(check.sentence, UNCLEAR_SENTENCE_CHARS)}"
         for rank, item in enumerate(items, start=1)
@@ -347,7 +443,7 @@ def _clip(text: str, limit: int) -> str:
     return text if len(text) <= limit else text[: limit - 1] + "…"
 
 
-def _print_event(event: AgentEvent) -> None:
+def _print_event(event: MatchEvent) -> None:
     print(format_event(event), file=sys.stderr, flush=True)
 
 

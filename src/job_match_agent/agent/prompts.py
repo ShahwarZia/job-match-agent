@@ -55,6 +55,29 @@ def system_prompt(profile: Profile) -> str:
     )
 
 
+def gather_system_prompt(profile: Profile) -> str:
+    """Request mode: instructions and the profile, never the CV. Identical in
+    every call, so Ollama caches it."""
+    place = (
+        "- where: the place the request names; the profile names no city.\n"
+        if profile.city is None
+        else f"- where: {profile.city} with radius_km {profile.radius_km}, "
+        "unless the request names another place.\n"
+    )
+    return (
+        "You turn a job seeker's request into searches on the job board of the "
+        "German Bundesagentur für Arbeit. Call search_jobs; every job found is "
+        "read and rated after you finish, so you only choose the searches.\n"
+        "- what: one job title or skill per search, never a place. German "
+        f"first, for example: {', '.join(profile.search_terms)}.\n"
+        f"{place}"
+        "- When the searches cover the request, reply with one short sentence "
+        "and no tool call.\n\n"
+        "The job seeker's profile:\n"
+        f"<profile>\n{profile_text(profile)}\n</profile>"
+    )
+
+
 def report_prompt(schema: JsonObject, jobs: Sequence[tuple[str, str]]) -> str:
     """The request for the report: the schema, and the jobs as (ref, title)."""
     schema_json = json.dumps(schema, ensure_ascii=False, separators=(",", ":"))

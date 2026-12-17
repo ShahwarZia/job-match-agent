@@ -12,7 +12,7 @@ from dataclasses import dataclass
 from jobsuche_client import JobDetails, JobsucheError, JobSummary
 
 from job_match_agent.board import JobBoard
-from job_match_agent.pipeline.limits import Budget
+from job_match_agent.budget import Budget
 
 
 @dataclass(frozen=True)

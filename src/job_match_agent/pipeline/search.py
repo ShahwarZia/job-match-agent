@@ -11,8 +11,9 @@ from dataclasses import dataclass
 from jobsuche_client import JobsucheError, JobSummary
 
 from job_match_agent.board import JobBoard
+from job_match_agent.budget import Budget
 from job_match_agent.pipeline.events import SearchEvent
-from job_match_agent.pipeline.limits import Budget, MatchLimits
+from job_match_agent.pipeline.limits import MatchLimits
 from job_match_agent.profile.model import Profile
 
 

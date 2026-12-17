@@ -1,8 +1,10 @@
-"""The agent: gather jobs with tools, then a report checked by code."""
+"""The agent: request mode's searches (``gather``), and the old flow of
+gathering jobs with tools and a report checked by code (``run_agent``)."""
 
 from job_match_agent.agent.events import (
     AgentEvent,
     AgentResult,
+    GatherEvent,
     ModelCallEvent,
     ReportEvent,
     ReportSkippedEvent,
@@ -15,12 +17,13 @@ from job_match_agent.agent.limits import (
     AgentLimits,
     report_reserve_reached,
 )
-from job_match_agent.agent.loop import run_agent
+from job_match_agent.agent.loop import Tools, gather, run_agent
 from job_match_agent.agent.prompts import (
     TOOL_REMINDER,
     add_reminder,
     default_request,
     drop_reminder,
+    gather_system_prompt,
     profile_text,
     report_prompt,
     system_prompt,
@@ -50,6 +53,7 @@ __all__ = [
     "AgentResult",
     "DraftItem",
     "Fit",
+    "GatherEvent",
     "ModelCallEvent",
     "ReportDraft",
     "ReportEvent",
@@ -58,9 +62,12 @@ __all__ = [
     "StopEvent",
     "StopReason",
     "ToolCallEvent",
+    "Tools",
     "add_reminder",
     "default_request",
     "drop_reminder",
+    "gather",
+    "gather_system_prompt",
     "parse_report",
     "profile_text",
     "report_prompt",
