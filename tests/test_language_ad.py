@@ -5,14 +5,13 @@ from pathlib import Path
 
 import pytest
 
+from evals.language.dataset import load_labels, measure
 from job_match_agent.language import (
     MAX_MEMBERS,
     MAX_SENTENCE_CHARS,
     LanguageName,
     Level,
     ad_requirements,
-    load_labels,
-    measure,
     sentence_requirements,
 )
 
@@ -366,7 +365,7 @@ def test_sentence_is_cut() -> None:
     assert sentence.startswith(requirement.sentence[:-1])
 
 
-DEV = Path(__file__).parent / "fixtures" / "language" / "dev.json"
+DEV = Path(__file__).parents[1] / "evals" / "language" / "dev.json"
 
 
 def test_dev_has_no_wrong() -> None:

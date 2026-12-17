@@ -5,17 +5,14 @@ from pathlib import Path
 import pytest
 from pydantic import JsonValue
 
-from job_match_agent.language import (
+from evals.files import DatasetError
+from evals.language.dataset import (
     OUTCOMES,
     Ad,
-    DatasetError,
     Label,
     LabelFile,
     LabelLevel,
-    LanguageName,
-    Level,
     Outcome,
-    Requirement,
     collect,
     collection_json,
     describe,
@@ -27,6 +24,7 @@ from job_match_agent.language import (
     sentence_id,
     tally,
 )
+from job_match_agent.language import LanguageName, Level, Requirement
 
 # Fictional employers, picked by the hash so the test knows each one's file.
 _EMPLOYERS = [f"Beispiel {n} GmbH" for n in range(100)]

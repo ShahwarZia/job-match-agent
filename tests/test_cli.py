@@ -982,6 +982,7 @@ def test_a_command_is_required(capsys: pytest.CaptureFixture[str]) -> None:
                 "CV as .md, .txt, .pdf or .docx, at most 8,000 characters of text",
                 "where to save the profile (default: data/profile.json)",
                 "replace an existing profile, which may hold your edits",
+                "Ollama model (default: OLLAMA_MODEL or qwen3.5:4b)",
             ),
             id="profile",
         ),
@@ -989,6 +990,7 @@ def test_a_command_is_required(capsys: pytest.CaptureFixture[str]) -> None:
             ["match", "--help"],
             (
                 "profile from 'job-match profile' (default: data/profile.json)",
+                "Ollama model (default: OLLAMA_MODEL or qwen3.5:4b)",
                 "rate the best N jobs by pre-score, 1 to 10, one model call each "
                 "(default: 5)",
                 "the model turns it into searches (default: the profile's first "

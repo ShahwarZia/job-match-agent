@@ -55,4 +55,17 @@ init_typed = true
 
 [tool.pytest]
 testpaths = ["tests"]
+pythonpath = ["."]  # evals/ is not installed
 strict = true
+
+# The evals' entry scripts: arguments, clients and printing only. Everything
+# that computes a number is in the other modules and counts.
+[tool.coverage.run]
+omit = [
+    "evals/language/check_labels.py",
+    "evals/language/collect.py",
+    "evals/language/measure.py",
+    "evals/rating/check_labels.py",
+    "evals/rating/freeze_ads.py",
+    "evals/rating/measure.py",
+]

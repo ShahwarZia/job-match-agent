@@ -1,7 +1,7 @@
 """The labeled language dataset: its file format, loading, and collection.
 
-Two files, ``tests/fixtures/language/dev.json`` and ``holdout.json``, hold
-real ad sentences that name a language. Each sentence carries labels: the
+Two files, ``dev.json`` and ``holdout.json`` in this folder, hold real ad
+sentences that name a language. Each sentence carries labels: the
 requirements a careful reader takes from it. The patterns are built on dev;
 holdout is measured once at the end, so its number is the honest one.
 ``score`` compares the parser's requirements with the labels.
@@ -21,13 +21,13 @@ from datetime import date
 from pathlib import Path
 from typing import Literal, NamedTuple, Self
 
-from pydantic import BaseModel, ConfigDict, Field, ValidationError, model_validator
+from pydantic import BaseModel, ConfigDict, Field, model_validator
 
+from evals.files import load_file
 from job_match_agent.language.ad import Requirement, sentence_requirements
 from job_match_agent.language.levels import LEVELS
 from job_match_agent.language.names import LANGUAGES, LanguageName, broad_languages
 from job_match_agent.language.sentences import split_sentences
-from job_match_agent.schema import compact_errors
 
 # A plain alias, not a ``type`` statement, like the rating's Fit. One
 # Literal, not Level | Literal["unclear"]: errors then name the field only.
@@ -40,10 +40,6 @@ _PHONE_WORDS = re.compile(
 # One character class, so finding the runs is linear in the text.
 _PHONE_RUN = re.compile(r"[0-9+()/ \-]+")
 MIN_PHONE_DIGITS = 7
-
-
-class DatasetError(Exception):
-    """A label file cannot be read. Never contains a sentence."""
 
 
 # The labeled files. Strict: they are edited by hand, so a null, a string
@@ -84,18 +80,7 @@ class LabelFile(_Strict):
 def load_labels(path: Path) -> LabelFile:
     """The label file at ``path``. Errors name the path, the field and the
     problem, never a sentence."""
-    try:
-        data = path.read_bytes()
-    except OSError as exc:
-        raise DatasetError(f"{path}: cannot read the file ({exc.strerror})") from None
-    try:
-        text = data.decode("utf-8")
-    except UnicodeDecodeError:
-        raise DatasetError(f"{path}: not UTF-8 text") from None
-    try:
-        return LabelFile.model_validate_json(text)
-    except ValidationError as exc:
-        raise DatasetError(f"{path}: {compact_errors(exc)}") from None
+    return load_file(path, LabelFile)
 
 
 def describe(labels: LabelFile) -> list[str]:

@@ -1,15 +1,15 @@
 """Collect real ad sentences that name a language, for labeling.
 
-    uv run python scripts/collect_language_sentences.py [--queries Q ...]
+    uv run python -m evals.language.collect [--queries Q ...]
         [--ads 40] [--per-query N] [--search-size 25] [--out-dir DIR]
 
 Searches the BA job board Germany-wide, one search per query, and fetches
 details until each query has its share of ads with a description, at most
-one BA request per second. The package does the rest (see
-``job_match_agent.language.dataset.collect``): sentences the broad match
-finds, without email or web addresses, phone numbers or repeats, split into
-dev.json and holdout.json by a stable hash of the employer. Refuses to
-overwrite either file. Needs the BA, so the user runs it, not Claude.
+one BA request per second. ``collect`` in ``evals/language/dataset.py`` does
+the rest: sentences the broad match finds, without email or web addresses,
+phone numbers or repeats, split into dev.json and holdout.json by a stable
+hash of the employer. Refuses to overwrite either file. Needs the BA, so the
+user runs it, not Claude.
 
 Labeling rules, for both files:
 
@@ -36,7 +36,7 @@ Labeling rules, for both files:
 - Languages are German, English, French, Spanish, Italian, Dutch, Polish,
   Russian, Ukrainian, Turkish, Arabic, Danish, Swedish, Portuguese and
   Chinese; any other fails loading, so tell Claude to add it.
-- Check each file afterwards: uv run python scripts/check_labels.py FILE
+- Check each file afterwards: uv run python -m evals.language.check_labels FILE
 
 Exit codes: 0 written; 1 no ad with a description was found; 2 arguments,
 or a file exists already.
@@ -46,14 +46,14 @@ import argparse
 import asyncio
 import math
 import sys
-import time
-from collections.abc import Awaitable, Sequence
+from collections.abc import Sequence
 from datetime import date
 from pathlib import Path
 
-from jobsuche_client import JobDetails, JobsucheClient, JobsucheError, SearchResult
+from jobsuche_client import JobsucheClient, JobsucheError
 
-from job_match_agent.language.dataset import Ad, collect, collection_json
+from evals.language.dataset import Ad, collect, collection_json
+from evals.pace import PacedBoard
 
 DEFAULT_QUERIES = (
     "Softwareentwickler",
@@ -67,27 +67,8 @@ DEFAULT_QUERIES = (
     "Kundenservice",
     "Kaufmann Büromanagement",
 )
-DEFAULT_OUT_DIR = Path("tests/fixtures/language")
-MIN_INTERVAL_S = 1.0  # between BA requests
+DEFAULT_OUT_DIR = Path("evals/language")
 BA_TIMEOUT_S = 15.0
-
-
-class _Pace:
-    """At most one BA request per second, measured from the end of the last
-    call. The client retries with a backoff of at least 1 s, so its retries
-    keep the pace too."""
-
-    def __init__(self) -> None:
-        self._last_end = -math.inf
-
-    async def run[T](self, call: Awaitable[T]) -> T:
-        delay = self._last_end + MIN_INTERVAL_S - time.monotonic()
-        if delay > 0:
-            await asyncio.sleep(delay)
-        try:
-            return await call
-        finally:
-            self._last_end = time.monotonic()
 
 
 async def fetch_ads(
@@ -97,16 +78,15 @@ async def fetch_ads(
     found: list[Ad] = []
     used: set[str] = set()
     failed = 0
-    pace = _Pace()
     async with JobsucheClient(
         timeout=BA_TIMEOUT_S, max_concurrency=1, backoff_base=1.0
     ) as client:
+        board = PacedBoard(client)
         for query in queries:
             if len(found) == ads:
                 break
-            search: Awaitable[SearchResult] = client.search(query, size=search_size)
             try:
-                result = await pace.run(search)
+                result = await board.search(query, size=search_size)
             except JobsucheError:
                 failed += 1
                 continue
@@ -117,9 +97,8 @@ async def fetch_ads(
                 if job.reference_number in used:
                     continue
                 used.add(job.reference_number)
-                fetch: Awaitable[JobDetails] = client.details(job.reference_number)
                 try:
-                    details = await pace.run(fetch)
+                    details = await board.details(job.reference_number)
                 except JobsucheError:
                     failed += 1
                     continue
@@ -133,7 +112,7 @@ async def fetch_ads(
 
 def main(argv: Sequence[str] | None = None) -> int:
     parser = argparse.ArgumentParser(
-        prog="collect_language_sentences",
+        prog="collect",
         description="Collect ad sentences that name a language, for labeling.",
     )
     parser.add_argument("--queries", nargs="+", default=list(DEFAULT_QUERIES))

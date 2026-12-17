@@ -7,14 +7,15 @@ jobsuche-client and a local Ollama model.
 - Install: `uv sync`
 - Lint: `uv run ruff check`
 - Format: `uv run ruff format`
-- Type check: `uv run mypy src tests scripts`
+- Type check: `uv run mypy src tests scripts evals`
 - Tests: `uv run pytest`
-- Coverage: `uv run pytest --cov=job_match_agent --cov-branch --cov-report=term-missing --cov-fail-under=100`
+- Coverage: `uv run pytest --cov=job_match_agent --cov=evals --cov-branch --cov-report=term-missing --cov-fail-under=100`
 - Run (needs Ollama and the BA API; I run it myself): profile mode `uv run job-match match --profile samples/profile_sample.json`, request mode `uv run job-match match --profile samples/profile_sample.json "Python developer near Kiel"`.
 - Extract a profile (needs Ollama; I run it myself): `uv run job-match profile --cv samples/cv_sample.md --out data/sample_profile.json`. Never `data/profile.json`: that is my real profile.
-- Measure the language parser: `uv run python scripts/measure_language.py --set dev`. Claude runs it with `--set dev` only; `--set holdout` is mine.
-- Check a label file: `uv run python scripts/check_labels.py tests/fixtures/language/dev.json`. Claude runs it on `dev.json` only.
-- Collect language sentences (needs the BA; I run it myself): `uv run python scripts/collect_language_sentences.py`.
+- Measure the language parser: `uv run python -m evals.language.measure --set dev`. Claude runs it with `--set dev` only; `--set holdout` and `--results` are mine.
+- Check a language label file: `uv run python -m evals.language.check_labels evals/language/dev.json`. Claude runs it on `dev.json` only.
+- Collect language sentences (needs the BA; I run it myself): `uv run python -m evals.language.collect`.
+- Rating eval, all run by me, never by Claude: `uv run python -m evals.rating.freeze_ads` (BA), `uv run python -m evals.rating.check_labels`, `uv run python -m evals.rating.measure` (Ollama). While it measures, run no tests or other heavy work: it distorts the times.
 
 ## Workflow rules
 - Propose a plan before editing files. Wait for my approval.
@@ -71,13 +72,28 @@ One responsibility per file, under `src/job_match_agent/`. Each folder's `__init
 - `language/mentions.py`: which words name a language, and language groups (`find_groups`).
 - `language/ad.py`: binding levels to groups, clauses, merging; `sentence_requirements`, `ad_requirements`.
 - `language/check.py`: `LanguageCheck`, `profile_levels`, `verdict`, `check_languages`.
-- `language/dataset.py`: the label file format and `load_labels`, collection (`collect`, the personal-data filter, `is_holdout`), scoring (`score`, `measure`, `tally`).
 - `language/` never imports from `agent/`, `tools/` or `pipeline/`. `agent/` never imports from `pipeline/`; `pipeline/` imports from all of them.
+
+`evals/` holds the experiments that measure the tool, one folder each with its scripts, labels and generated results; it is not shipped, and `src/` never imports from it. Run its scripts from the repo root with `python -m`. The entry scripts (arguments, clients, printing) are listed by name under `omit` in `pyproject.toml`; every other module counts toward the 100% coverage, so no number is computed in an entry script. Tests import from the defining module (`from evals.language.dataset import score`).
+- `evals/files.py`: `DatasetError`, `load_file`, `write_new` (never replaces a file), `replace_file` (in one step).
+- `evals/pace.py`: `PacedBoard`, a `JobBoard` asked at most once per second.
+- `evals/language/dataset.py`: the label file format and `load_labels`, collection (`collect`, the personal-data filter, `is_holdout`), scoring (`score`, `measure`, `tally`).
+- `evals/language/report.py`: `count_set` and `results_md`, from counts only.
+- `evals/language/collect.py`, `check_labels.py`, `measure.py`: the entry scripts.
+- `evals/rating/dataset.py`: the paths, the formats of `ads.json` and `labels.json`, `load_ads`, `load_labels`, `check_same_ads`.
+- `evals/rating/freeze.py`: the searches, `fetch_pool`, `pick_even`, `freeze`.
+- `evals/rating/scoring.py`: `code_fit` with its thresholds, `baseline_fit`, `wilson`, `score_fits`, `score_model`.
+- `evals/rating/ollama_admin.py`: `OllamaAdmin`: version, digests, load, unload.
+- `evals/rating/raw.py`: `MODELS`, the `Task` every model gets, the raw file format and its checks.
+- `evals/rating/run.py`: `measure_model`, one model over all ads.
+- `evals/rating/report.py`: `build_results` (`results.json`) and `results_md`.
+- `evals/rating/freeze_ads.py`, `check_labels.py`, `measure.py`: the entry scripts.
 
 ## Ollama
 - Ollama 0.40.x runs on Windows, CPU only. From WSL it is at `http://127.0.0.1:11434`.
 - Short prompts take 10 to 20 s including model load; a 5,442-token prompt took about 105 s.
-- Models: `llama3.2:3b`, `granite4.1:3b`, `qwen3.5:4b`. Send `think: false` for qwen3.5 (`OLLAMA_THINK=false`).
+- Models: `qwen3.5:4b` (the default, `DEFAULT_MODEL`), `granite4.1:3b`, `llama3.2:3b`. The rating eval chose it: 34 of 50 labels agreed and no strong ad was judged weak or the reverse, against 29 for granite4.1 and 24 for llama3.2, as many as always answering weak (`evals/rating/results.md`). It measured rating only, not profile extraction or request mode.
+- Thinking is off: without `OLLAMA_THINK`, `from_env` sends `think: false` for every model (`DEFAULT_THINK`). Leaving `think` out makes Ollama turn thinking on for models that can think. `false` is safe for models that cannot (llama3.2, granite4.1); only `true` is refused for them, with HTTP 400 "does not support thinking". Read in Ollama's `server/routes.go` (`ChatHandler`, 0.40.22 and 0.40.23), not recorded: the fixtures send `think` only to qwen3.5. `OllamaChat` itself still leaves `think` out when built with None, as the rating eval does for the other two models.
 - Keep one model in RAM at a time. Unload with `POST /api/generate` `{"model": ..., "prompt": "", "keep_alive": 0}`.
 - `OllamaChat` (`llm/ollama.py`) always sends `stream`, `truncate` and `shift` as false. A prompt longer than `num_ctx` then returns HTTP 400 "the prompt is longer than the context length ...", which becomes `ContextOverflowError`. With truncate false, a prompt above num_ctx/2 is accepted: 5,442 tokens of 8,192 were evaluated; the exact limit was not measured.
 - A reply that hits `num_predict` (`done_reason` "length") raises `ReplyCutOffError`. It belongs to the `ChatModel` contract in `llm/chat.py`, not to `OllamaError`, and carries the call's duration and token counts, never the reply text.
@@ -114,7 +130,7 @@ One responsibility per file, under `src/job_match_agent/`. Each folder's `__init
   - `hide_language_gaps` hides an ad with at least one requirement whose verdict is gap and that is not optional, also when the language is not in the profile. Unclear requirements and optional gaps stay. It acts before rating, so the top N comes from the ads left.
   - `min_fit` (partial or strong; weak would hide nothing) hides rated jobs with a lower fit, never a suspect rating, whose fit may rest on a misread ad. It acts after rating, so it saves no model call, and no further ad is rated in place of a hidden one.
 - Limits (`MatchLimits`): a 600 s time budget for the whole run (`Budget`), 4 profile searches, 25 results per search, 30 ads, `rate` 5; request mode 3 model calls, 2 searches, 10 results shown to the model. Every step checks the budget before it starts something new: searches and fetches stop when it is spent (ads left are counted as not read), and a rating starts only while the time left is more than the last rating call took, so a run ends at most one call past its budget. When rating stops early, the jobs rated so far are reported with the stop reason.
-- Expected time of a default profile-mode run on the CPU, estimated from the timings under "Ollama", not measured: model load about 10 s; searches and 25 to 30 ad fetches 10 to 35 s (BA speed assumed at 0.3 to 1 s per call); 5 ratings at 25 to 40 s each (about 1,500 prompt tokens, of which the cached system message is about 400, and up to about 120 output tokens). In total about 150 to 240 s. Request mode adds 2 to 3 gather calls of 15 to 25 s. With `--rate 10` a run can reach the time budget.
+- Expected time of a default profile-mode run on the CPU with qwen3.5:4b. Measured in the rating eval: model load 7 s, one rating 27 s (medians: about 1,080 prompt tokens, 119 of them cached, and 60 output tokens; llama3.2 and granite4.1 have about 400 cached). Assumed: searches and 25 to 30 ad fetches 10 to 35 s (0.3 to 1 s per BA call). In total about 150 to 180 s with 5 ratings, 290 to 310 s with `--rate 10`. Request mode adds 2 to 3 gather calls; their time with qwen3.5 is not measured.
 - BA failures never stop the run; the CLI fails only if every BA call of the run failed. `OllamaError` propagates. A rating reply that is cut off or invalid skips that job, never the run.
 - Events (`pipeline/events.py`, each with `elapsed_s`): search (profile mode), the gather events (request mode), fetch summary (found, picked, read, failed refs, not read), pre-score summary (ads, ads with a hit, best score, profile skills), language filter (ads, hidden; only with `hide_language_gaps`), one per rating call (index of count, ref, duration, prompt, cached and output tokens, fit, suspect), rating skipped (with the reason, never the reply text) and rating stop (time budget).
 - `MatchResult`: `counts` (mode, BA calls and errors, found, read, failed, not read, `hidden_language`, to rate, rated (jobs hidden by fit included), skipped, rating stop, `min_fit`, `hidden_fit`), `jobs` (rated and shown, ordered), `unrated` (ads that could have been rated, by pre-score, facts from code only: title, employer, city, links, pre-score, languages), `hidden` (ads with a required language gap, same fields as `unrated`, by pre-score), `hidden_by_fit` (rated jobs below `min_fit`, with the whole rating), `events`, `duration_s`. Every ad read is in exactly one of the four lists.
@@ -200,12 +216,26 @@ One responsibility per file, under `src/job_match_agent/`. Each folder's `__init
   - The wording table is an assumption, and "Gute Kommunikationsfähigkeiten in Deutsch" reads the level of the skill as the level of the language.
 
 ## Language dataset
-- `tests/fixtures/language/dev.json` and `holdout.json`: real sentences from BA ads that name a language, labeled by me. Each entry: `id` (start of the sentence's SHA-256), `ref`, `sentence`, `labels` (`language`, `level` A1 to C2 or "unclear", `optional`), in sentence order; two labels of one language pair in order. The labeling rules are in the docstring of `scripts/collect_language_sentences.py`.
+- `evals/language/dev.json` and `evals/language/holdout.json`: real sentences from BA ads that name a language, labeled by me. Each entry: `id` (start of the sentence's SHA-256), `ref`, `sentence`, `labels` (`language`, `level` A1 to C2 or "unclear", `optional`), in sentence order; two labels of one language pair in order. The labeling rules are in the docstring of `evals/language/collect.py`.
 - Collection (`collect`): about 40 ads from 10 queries, Germany-wide, at most one BA request per second; sentences that the broad match finds; personal data dropped (email, web address, phone numbers, and Tel, Telefon, Phone, Mobil, Handy, Fax as whole words); repeats dropped across both files. The split goes by a stable hash of the employer (`is_holdout`, about one in three), so one employer's template sentences stay in one file. The script refuses to overwrite either file.
 - Loading (`load_labels`) is strict: no null, no unknown language, level or field, unique ids. Errors name the path and field, never a sentence.
 - Scoring (`score`), per sentence and language, labels and found requirements paired in order: correct (same level, "unclear" included, and same optional flag); unclear (found unclear where the label has a level, or found unclear without a label); missed (a label left over); wrong (everything else). `test_dev_has_no_wrong` asserts zero wrong on dev.
 - Dev, 2026-12-17: 59 sentences, 86 labels; correct 86, unclear 0, missed 0, wrong 0. The parser was built on dev, so this number is fitted; the holdout number is the honest one.
-- Never open `holdout.json` and never run anything that reads it. Never edit `dev.json` or `holdout.json`: only I label them. A word known only from holdout never goes into the word lists, tests or this file.
+- `evals/language/results.md`: the counts of both sets, never a sentence. Generated by `measure --results`, which I run; regenerate it after a parser change, never edit it by hand. Claude may read it.
+- Never open `evals/language/holdout.json` and never run anything that reads it. Never edit `dev.json` or `holdout.json`: only I label them. A word known only from holdout never goes into the word lists, tests or this file.
+
+## Rating eval
+- Question: which model (llama3.2:3b, granite4.1:3b, qwen3.5:4b with think false), if any, judges fit better than a trivial baseline and a fit computed in code, and how fast each is. It measures the rating prompt and code as they are; never tune them on these ads.
+- Ads (`freeze_ads`): the sample profile's 5 search terms in Kiel, Hamburg, Berlin and München, 25 results each; up to 150 ads with a description, round-robin, each text once; ranked by pre-score; 50 picked at evenly spaced ranks, at most 3 per employer. A failed search or too few ads writes nothing. `data/evals/rating/ads.json` holds the texts and stays on this PC.
+- Labels: `evals/rating/labels.json` has ref, title and one fit per ad. Claude labels in a separate chat, I review and commit. The labeling rules are in the docstring of `evals/rating/freeze_ads.py`. Both files are sorted by ref and hold no pre-score, so the labeler sees no ranking. No label changes after a result is known. `freeze_ads` never overwrites either file; `measure` refuses to start until every ad has a label.
+- Code fit (`scoring.py`), from a rating's checked lists: coverage = matched / (matched + missing kept). Strong: coverage at least 70% and at least 3 matched; partial: at least 40% and at least 1 matched; else weak. The thresholds are an assumption, fixed on 2026-12-17 before any run; never change them because of a result. Dropped missing skills count for neither side, so 3 matched and only dropped missing skills is strong.
+- Baseline: always the most common label; a tie goes to the stronger fit.
+- Scores, for each model's fit and the code fit from its lists: agreement over all ads with a 95% Wilson interval (a cut-off or invalid reply is a miss), weak judged strong and strong judged weak, and a 3x3 matrix of the valid replies; per model also the valid and suspect counts, and median and total seconds and tokens over all calls.
+- Run (`measure`): one model in RAM at a time, loaded before its first rating so no rating's time includes the load; the real `rating_system_prompt` and `rate_job`; num_ctx 8192 and num_predict 256 fixed in code, only `OLLAMA_BASE_URL` comes from the environment.
+- Raw files: `data/evals/rating/raw-MODEL.json`, saved after each ad; run the script again to go on after a stop, and finished models are skipped. A raw file made with other ads, prompts or settings is refused, and so is continuing one with another model digest, Ollama version or CPU. To measure a model again, move its raw file away.
+- Results: `evals/rating/results.md` and `results.json`, written once all three models are finished; running `measure` again then rebuilds them without Ollama. Never edit them by hand. They hold refs, labels, fits, counts, flags, times and tokens: no ad text, no skill, no reason.
+- After a change to the rating prompt, schema, `profile_text` or the sample profile the raw files no longer match, so `measure` refuses them: the committed results then describe the old version. A change to the checks in code (`check_missing`, `is_suspect`) is not noticed: the raw files hold checked lists, so move them away and measure again.
+- Claude never opens `evals/rating/labels.json`, `evals/rating/results.json` (it holds every label) or anything under `data/`; `results.md` is fine. Tests use fictional ads and labels.
 
 ## CLI
 - Two subcommands; the old form `job-match --cv PATH REQUEST` is gone and fails with "argument COMMAND: invalid choice" (exit 2).
@@ -241,7 +271,7 @@ One responsibility per file, under `src/job_match_agent/`. Each folder's `__init
 
 ## Privacy
 - Never read, print, log or commit a real CV or anything under `data/`.
-- Tests and demos use fictional data only. One exception: `tests/fixtures/language/` holds real sentences from public BA job ads, collected without personal data (see "Language dataset").
+- Tests and demos use fictional data only. Two exceptions, both from public BA job ads: `evals/language/` holds real sentences, collected without personal data (see "Language dataset"), and `evals/rating/labels.json` holds refs and job titles (see "Rating eval").
 - The CV reaches the model once, in the extraction call of `job-match profile`. Match runs see only the profile, plus one public ad per rating call: no name, no contact details, no employer. Only search terms and the place leave the PC as BA queries. A test runs `profile` then `match` and checks that no match prompt contains the sample CV's email or employer.
 
 ## Tests
