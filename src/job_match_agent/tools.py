@@ -11,7 +11,7 @@ from collections.abc import Mapping
 from jobsuche_client import JobBase, JobDetails, JobsucheClient, JobsucheError
 from pydantic import BaseModel, ConfigDict, Field, JsonValue, ValidationError
 
-from job_match_agent.chat import ToolCall, ToolMessage, ToolSpec
+from job_match_agent.llm.chat import ToolCall, ToolMessage, ToolSpec
 from job_match_agent.schema import compact_errors, model_schema
 
 SEARCH_JOBS = "search_jobs"

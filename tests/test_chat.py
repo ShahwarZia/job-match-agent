@@ -3,7 +3,7 @@ from collections.abc import Sequence
 import pytest
 from pydantic import TypeAdapter, ValidationError
 
-from job_match_agent.chat import (
+from job_match_agent.llm import (
     AssistantMessage,
     ChatModel,
     ChatResult,

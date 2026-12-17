@@ -16,7 +16,7 @@ from typing import Annotated, Literal, Self, cast
 
 from pydantic import BaseModel, ConfigDict, Field, ValidationError, model_validator
 
-from job_match_agent.chat import (
+from job_match_agent.llm.chat import (
     ChatModel,
     ChatResult,
     JsonObject,

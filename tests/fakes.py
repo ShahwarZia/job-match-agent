@@ -7,7 +7,7 @@ from pathlib import Path
 from types import TracebackType
 from typing import Self
 
-from job_match_agent.chat import (
+from job_match_agent.llm import (
     AssistantMessage,
     ChatResult,
     JsonObject,

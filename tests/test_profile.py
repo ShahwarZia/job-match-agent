@@ -16,12 +16,12 @@ from fakes import (
 )
 from pydantic import JsonValue
 
-from job_match_agent.chat import (
+from job_match_agent.cv import read_cv
+from job_match_agent.llm import (
     ReplyCutOffError,
     SystemMessage,
     UserMessage,
 )
-from job_match_agent.cv import read_cv
 from job_match_agent.profile import (
     DRAFT_BOUNDS,
     Language,

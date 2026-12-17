@@ -35,9 +35,9 @@ from job_match_agent.agent import (
     ToolCallEvent,
     run_agent,
 )
-from job_match_agent.chat import ReplyCutOffError
 from job_match_agent.cv import MAX_CV_CHARS, CvError, read_cv
-from job_match_agent.ollama import ContextOverflowError, OllamaChat, OllamaError
+from job_match_agent.llm.chat import ReplyCutOffError
+from job_match_agent.llm.ollama import ContextOverflowError, OllamaChat, OllamaError
 from job_match_agent.profile import (
     DEFAULT_PROFILE_PATH,
     PROFILE_NUM_PREDICT,

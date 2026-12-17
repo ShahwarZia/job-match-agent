@@ -7,7 +7,7 @@ import pytest
 from jobsuche_client import JobsucheClient
 from pydantic import ValidationError
 
-from job_match_agent.chat import JsonObject, ToolCall, ToolMessage
+from job_match_agent.llm import JsonObject, ToolCall, ToolMessage
 from job_match_agent.tools import (
     JobDetailsArgs,
     JobTools,

@@ -26,7 +26,7 @@ from pydantic import (
     model_validator,
 )
 
-from job_match_agent.chat import ChatModel, JsonObject, SystemMessage, UserMessage
+from job_match_agent.llm.chat import ChatModel, JsonObject, SystemMessage, UserMessage
 from job_match_agent.schema import compact_errors
 
 PROFILE_VERSION: Literal[1] = 1
