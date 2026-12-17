@@ -1,0 +1,321 @@
+"""What the commands print: trace lines, the counts line and the jobs."""
+
+from typing import Any
+
+import pytest
+
+from job_match_agent import output
+from job_match_agent.agent import ModelCallEvent, StopEvent, ToolCallEvent
+from job_match_agent.language import LanguageCheck, LanguageName, Level, Verdict
+from job_match_agent.pipeline import (
+    CallStats,
+    Counts,
+    FetchEvent,
+    MatchResult,
+    Prescore,
+    PrescoreEvent,
+    RatedJob,
+    RatingEvent,
+    RatingSkippedEvent,
+    RatingStopEvent,
+    SearchEvent,
+)
+
+STATS = CallStats(
+    duration_s=31.24, prompt_tokens=1480, cached_prompt_tokens=402, output_tokens=96
+)
+
+
+def test_format_event_lines() -> None:
+    model_call = ModelCallEvent(
+        elapsed_s=12.34,
+        step=2,
+        duration_s=10.0,
+        prompt_tokens=1500,
+        cached_prompt_tokens=1200,
+        output_tokens=25,
+        tool_calls=("search_jobs", "search_jobs"),
+        cut_off=False,
+    )
+    no_call = model_call.model_copy(update={"tool_calls": ()})
+    cut_off = ModelCallEvent(
+        elapsed_s=60.0,
+        step=4,
+        duration_s=60.0,
+        prompt_tokens=3500,
+        cached_prompt_tokens=3000,
+        output_tokens=512,
+        tool_calls=(),
+        cut_off=True,
+    )
+    tool_call = ToolCallEvent(
+        elapsed_s=12.5,
+        step=2,
+        name="search_jobs",
+        arguments={"what": "Koch", "where": "Kiel"},
+        error=True,
+        repeat=False,
+        result_chars=80,
+    )
+    repeat_call = tool_call.model_copy(
+        update={"error": False, "repeat": True, "result_chars": 300}
+    )
+    assert output.format_event(model_call) == (
+        "[  12.3 s] model call 2 (gather): 10.0 s, 1500 prompt tokens "
+        "(1200 cached), 25 output -> search_jobs, search_jobs"
+    )
+    assert output.format_event(no_call).endswith("-> no tool call")
+    assert output.format_event(cut_off) == (
+        "[  60.0 s] model call 4 (gather): 60.0 s, 3500 prompt tokens "
+        "(3000 cached), 512 output -> cut off at the token limit"
+    )
+    assert output.format_event(StopEvent(elapsed_s=60.0, reason="cut_off")) == (
+        "[  60.0 s] gathering stopped: cut_off"
+    )
+    assert output.format_event(tool_call) == (
+        '[  12.5 s]   search_jobs {"what": "Koch", "where": "Kiel"}: error, 80 chars'
+    )
+    assert output.format_event(repeat_call) == (
+        '[  12.5 s]   search_jobs {"what": "Koch", "where": "Kiel"}: repeat, 300 chars'
+    )
+    assert output.format_event(StopEvent(elapsed_s=30.0, reason="time_budget")) == (
+        "[  30.0 s] gathering stopped: time_budget"
+    )
+
+
+def test_format_pipeline_event_lines() -> None:
+    search = SearchEvent(
+        elapsed_s=1.0,
+        what="Python-Entwickler",
+        where="Kiel",
+        radius_km=25,
+        results=25,
+        total=140,
+        error=False,
+    )
+    assert output.format_event(search) == (
+        '[   1.0 s] search "Python-Entwickler" in Kiel (25 km): 25 of 140'
+    )
+    failed = search.model_copy(update={"error": True, "results": 0, "total": 0})
+    assert output.format_event(failed).endswith("(25 km): error")
+    fetch = FetchEvent(
+        elapsed_s=20.0, found=40, picked=30, read=30, failed=(), not_read=0
+    )
+    assert output.format_event(fetch) == "[  20.0 s] fetched 30 of 30 ads (40 found)"
+    short = fetch.model_copy(update={"read": 18, "failed": ("1-S", "2-S")})
+    short = short.model_copy(update={"not_read": 10})
+    assert output.format_event(short) == (
+        "[  20.0 s] fetched 18 of 30 ads (40 found), failed: 1-S, 2-S, "
+        "10 not read (time budget)"
+    )
+    prescore = PrescoreEvent(elapsed_s=20.0, ads=30, with_hits=12, best=6, skills=15)
+    assert output.format_event(prescore) == (
+        "[  20.0 s] pre-score: 12 of 30 ads name a profile skill, best 6/15"
+    )
+    rating = RatingEvent(
+        elapsed_s=51.3,
+        index=2,
+        count=5,
+        ref="1-S",
+        stats=STATS,
+        fit="partial",
+        suspect=False,
+    )
+    assert output.format_event(rating) == (
+        "[  51.3 s] rating 2/5 1-S: 31.2 s, 1480 prompt tokens (402 cached), "
+        "96 output -> partial"
+    )
+    suspect = rating.model_copy(update={"fit": "weak", "suspect": True})
+    assert output.format_event(suspect).endswith("96 output -> weak (suspect)")
+    skipped = RatingSkippedEvent(
+        elapsed_s=51.3,
+        index=2,
+        count=5,
+        ref="1-S",
+        reason="cut off at the token limit",
+        stats=STATS,
+    )
+    assert output.format_event(skipped).endswith(
+        "96 output -> skipped: cut off at the token limit"
+    )
+    stop = RatingStopEvent(elapsed_s=590.0, rated=3, count=5)
+    assert output.format_event(stop) == (
+        "[ 590.0 s] rating stopped: time budget, 3 of 5 tried"
+    )
+
+
+def _counts(**changes: Any) -> Counts:
+    # Any: field values of several types, checked by the model.
+    base: dict[str, Any] = {
+        "mode": "profile",
+        "ba_calls": 30,
+        "ba_errors": 0,
+        "found": 24,
+        "read": 24,
+        "failed": 0,
+        "not_read": 0,
+        "to_rate": 5,
+        "rated": 5,
+        "skipped": 0,
+        "rating_stop": "done",
+    }
+    return Counts.model_validate(base | changes)
+
+
+@pytest.mark.parametrize(
+    ("changes", "expected"),
+    [
+        ({}, "found 24, read 24, rated 5"),
+        ({"read": 23, "failed": 1}, "found 24, read 23 (1 failed), rated 5"),
+        (
+            {"read": 13, "not_read": 10, "rated": 0, "rating_stop": "time_budget"},
+            "found 24, read 13 (10 not read, time budget), rated 0 of 5, time budget",
+        ),
+        (
+            {"read": 12, "failed": 2, "not_read": 10},
+            "found 24, read 12 (2 failed, 10 not read, time budget), rated 5",
+        ),
+        (
+            {"rated": 3, "rating_stop": "time_budget"},
+            "found 24, read 24, rated 3 of 5, time budget",
+        ),
+        (
+            {"rated": 2, "skipped": 1, "rating_stop": "time_budget"},
+            "found 24, read 24, rated 2 of 5 (1 skipped), time budget",
+        ),
+        ({"rated": 4, "skipped": 1}, "found 24, read 24, rated 4 of 5 (1 skipped)"),
+        (
+            {"found": 0, "read": 0, "to_rate": 0, "rated": 0},
+            "found 0, read 0, rated 0",
+        ),
+    ],
+)
+def test_format_counts(changes: dict[str, Any], expected: str) -> None:
+    assert output.format_counts(_counts(**changes)) == expected
+
+
+def _item(
+    languages: tuple[LanguageCheck, ...] = (), city: str | None = None
+) -> RatedJob:
+    return RatedJob(
+        ref="1-S",
+        title="Data Engineer",
+        employer="Beispiel AG",
+        city=city,
+        prescore=Prescore(hits=("SQL", "Python", "pandas", "Docker"), total=12),
+        fit="weak",
+        matched_skills=(),
+        missing_skills=(),
+        missing_dropped=0,
+        rating_suspect=False,
+        reason="Few overlaps.",
+        languages=languages,
+    )
+
+
+def _result(counts: Counts, jobs: tuple[RatedJob, ...]) -> MatchResult:
+    return MatchResult(counts=counts, jobs=jobs, unrated=(), events=(), duration_s=1.0)
+
+
+def test_format_result() -> None:
+    table = output.format_result(_result(_counts(rated=1, to_rate=1), (_item(),)))
+    assert table.splitlines()[:3] == [
+        "found 24, read 24, rated 1",
+        "",
+        "#  fit   skills  title          employer     city  languages  reason",
+    ]
+    nothing = _counts(found=0, read=0, to_rate=0, rated=0)
+    assert output.format_result(_result(nothing, ())).endswith("\n\nNo jobs found.")
+    unread = _counts(read=0, failed=24, to_rate=0, rated=0)
+    assert output.format_result(_result(unread, ())).endswith(
+        "\n\nNo job ads could be read, so no job was rated."
+    )
+    skipped = _counts(rated=0, skipped=5)
+    assert output.format_result(_result(skipped, ())).endswith("\n\nNo job was rated.")
+
+
+def test_format_json() -> None:
+    result = _result(_counts(rated=1, to_rate=1), (_item(),))
+    assert output.format_json(result) == result.model_dump_json(indent=2)
+
+
+def _check(
+    required: Level | None,
+    verdict: Verdict,
+    *,
+    language: LanguageName = "German",
+    optional: bool = False,
+    in_profile: bool = True,
+    yours: Level | None = "B2",
+    sentence: str = "Deutschkenntnisse erforderlich",
+) -> LanguageCheck:
+    return LanguageCheck(
+        language=language,
+        required_level=required,
+        optional=optional,
+        in_profile=in_profile,
+        your_level=yours,
+        verdict=verdict,
+        sentence=sentence,
+    )
+
+
+def test_format_table_without_city_and_languages() -> None:
+    # "-" for no requirement found, never "no gap".
+    assert output.format_table([_item()]).splitlines()[1] == (
+        "1  weak  4/12    Data Engineer  Beispiel AG  -     -          Few overlaps."
+    )
+
+
+def test_format_table_marks_a_suspect_rating() -> None:
+    suspect = _item().model_copy(update={"rating_suspect": True})
+    assert output.format_table([suspect]).splitlines()[1] == (
+        "1  weak?  4/12    Data Engineer  Beispiel AG  -     -          Few overlaps."
+    )
+
+
+@pytest.mark.parametrize(
+    ("checks", "expected"),
+    [
+        ((), "-"),
+        (
+            (
+                _check("C1", "gap"),
+                _check("B2", "ok", language="English", optional=True, yours="C1"),
+            ),
+            "German C1: gap (you B2); English B2 plus: ok",
+        ),
+        (
+            (_check("B2", "gap", language="French", in_profile=False, yours=None),),
+            "French B2: gap (not in profile)",
+        ),
+        ((_check(None, "unclear"),), "German: unclear"),
+        ((_check(None, "unclear", optional=True),), "German plus: unclear"),
+        ((_check(None, "ok", yours="C2"),), "German: ok"),
+        (
+            (_check("C1", "unclear", yours=None),),
+            "German C1: unclear (no level in profile)",
+        ),
+    ],
+)
+def test_format_languages(checks: tuple[LanguageCheck, ...], expected: str) -> None:
+    assert output.format_languages(checks) == expected
+
+
+def test_unclear_requirements_below_the_table() -> None:
+    long_sentence = "Englischkenntnisse für " + "Kunden " * 30
+    items = [
+        _item((_check("B2", "ok"),), city="Kiel"),
+        _item(
+            (
+                _check(None, "unclear"),
+                _check(None, "unclear", language="English", sentence=long_sentence),
+            )
+        ),
+    ]
+    lines = output.format_table(items).splitlines()
+    assert lines[3:] == [
+        "",
+        "row 2, German: Deutschkenntnisse erforderlich",
+        f"row 2, English: {long_sentence[: output.UNCLEAR_SENTENCE_CHARS - 1]}…",
+    ]
