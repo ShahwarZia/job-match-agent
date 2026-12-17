@@ -4,7 +4,7 @@ from typing import Self
 
 from pydantic import Field, model_validator
 
-from job_match_agent.agent.base import _Frozen
+from job_match_agent.base import _Frozen
 
 
 class AgentLimits(_Frozen):

@@ -9,7 +9,7 @@ from typing import Literal, cast
 
 from pydantic import BaseModel, ConfigDict, Field, ValidationError
 
-from job_match_agent.agent.base import _Frozen
+from job_match_agent.base import _Frozen
 from job_match_agent.llm.chat import JsonObject
 from job_match_agent.schema import compact_errors, model_schema
 from job_match_agent.tools.jobs import JobTools
