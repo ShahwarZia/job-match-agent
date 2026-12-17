@@ -7,7 +7,10 @@ schema on every call, so Ollama constrains the reply with a grammar.
 
 Facts from code: title, employer and city come from the BA; a matched skill
 must be a profile skill; a missing skill must occur in the ad and must not
-be a profile skill; the reason is cut at a word boundary.
+be a profile skill; the reason is cut at a word boundary. A rating whose
+missing skills mostly contradict these checks is marked suspect: live runs
+listed profile skills the ad does not ask for as missing and rated the job
+weak on that inverted reading.
 """
 
 import json
@@ -70,6 +73,7 @@ class RatedJob(_Frozen):
     matched_skills: tuple[str, ...]
     missing_skills: tuple[str, ...]
     missing_dropped: int  # missing skills the checks dropped
+    rating_suspect: bool  # the missing skills contradict the checks
     reason: str
     languages: tuple[LanguageCheck, ...] = ()
 
@@ -141,12 +145,13 @@ def rating_system_prompt(profile: Profile, schema: JsonObject) -> str:
         "if it covers some, weak if it covers few. A job built on another main "
         "technology or trade than the profile's is weak, even with a similar "
         "title.\n"
-        f"- matched_skills: at most {MAX_SKILLS} skills of the profile that the "
-        "ad asks for, written exactly as in the schema. The ad may name them "
+        f"- matched_skills: at most {MAX_SKILLS} profile skills the ad asks "
+        "for, written exactly as in the schema. The ad may name them "
         "differently, for example in German.\n"
-        f"- missing_skills: at most {MAX_SKILLS} skills the ad asks for that "
-        "the profile lacks, written as in the ad.\n"
-        "- reason: one short sentence.\n\n"
+        f"- missing_skills: at most {MAX_SKILLS} skills the ad requires that "
+        "are not in the profile, written as in the ad; never list a profile "
+        "skill.\n"
+        "- reason: one short sentence in English.\n\n"
         "The job seeker's profile:\n"
         f"<profile>\n{profile_text(profile)}\n</profile>"
     )
@@ -213,7 +218,7 @@ def _stats(result: ChatResult) -> CallStats:
 
 def _checked(draft: _Draft, item: Prescored, skills: Sequence[str]) -> RatedJob:
     details = item.ad.details
-    missing = missing_skills(draft.missing_skills, ad_text(item.ad), skills)
+    missing = check_missing(draft.missing_skills, ad_text(item.ad), skills)
     return RatedJob(
         ref=item.ad.ref,
         title=details.title,
@@ -222,8 +227,9 @@ def _checked(draft: _Draft, item: Prescored, skills: Sequence[str]) -> RatedJob:
         prescore=item.prescore,
         fit=draft.fit,
         matched_skills=matched_skills(draft.matched_skills, skills),
-        missing_skills=missing,
-        missing_dropped=len(draft.missing_skills) - len(missing),
+        missing_skills=missing.kept,
+        missing_dropped=len(draft.missing_skills) - len(missing.kept),
+        rating_suspect=is_suspect(missing),
         reason=cut_reason(draft.reason),
     )
 
@@ -236,23 +242,40 @@ def matched_skills(written: Sequence[str], skills: Sequence[str]) -> tuple[str, 
     return tuple(kept)[:MAX_SKILLS]
 
 
-def missing_skills(
+@dataclass(frozen=True)
+class MissingCheck:
+    kept: tuple[str, ...]
+    distinct: int  # distinct written skills, repeats and empty ones left out
+    contradicted: int  # distinct ones that are profile skills or not in the ad
+
+
+def check_missing(
     written: Sequence[str], text: str, skills: Sequence[str]
-) -> tuple[str, ...]:
+) -> MissingCheck:
     """Each written skill, cut to ``MAX_MISSING_CHARS``, kept only if it
     occurs in the ad as a whole phrase and is not a profile skill; each once,
-    at most ``MAX_SKILLS``."""
+    at most ``MAX_SKILLS``. Repeats count neither as kept nor as
+    contradicted."""
     plain = normalize(text)
     profile = {normalize(skill) for skill in skills}
-    kept: dict[str, str] = {}  # normalized -> as written
+    seen: set[str] = set()
+    kept: list[str] = []
     for skill in written[:MAX_SKILLS]:
         cut = skill[:MAX_MISSING_CHARS].strip()
         key = normalize(cut)
-        if not key or key in profile or key in kept:
+        if not key or key in seen:
             continue
-        if phrase_pattern(cut).search(plain):
-            kept[key] = cut
-    return tuple(kept.values())
+        seen.add(key)
+        if key not in profile and phrase_pattern(cut).search(plain):
+            kept.append(cut)
+    return MissingCheck(tuple(kept), len(seen), len(seen) - len(kept))
+
+
+def is_suspect(check: MissingCheck) -> bool:
+    """The model's missing skills contradict the checks: at least 2 and more
+    than half of them are profile skills or absent from the ad, so the fit
+    may rest on an inverted reading of the ad."""
+    return check.contradicted >= 2 and 2 * check.contradicted > check.distinct
 
 
 def cut_reason(reason: str) -> str:

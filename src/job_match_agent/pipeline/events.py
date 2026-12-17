@@ -57,6 +57,7 @@ class RatingEvent(_Frozen):
     ref: str
     stats: CallStats
     fit: Fit
+    suspect: bool  # the rating's missing skills contradict the checks
 
 
 class RatingSkippedEvent(_Frozen):

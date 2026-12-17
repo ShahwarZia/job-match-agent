@@ -14,13 +14,15 @@ from job_match_agent.pipeline import (
     SCHEMA_REASON_CHARS,
     CallStats,
     FetchedAd,
+    MissingCheck,
     Prescore,
     Prescored,
     Rated,
     Skipped,
+    check_missing,
     cut_reason,
+    is_suspect,
     matched_skills,
-    missing_skills,
     rate_job,
     rating_prompt,
     rating_schema,
@@ -126,6 +128,16 @@ def test_system_prompt_holds_schema_and_profile() -> None:
     assert "Search" not in SYSTEM
 
 
+def test_system_prompt_defines_the_fields() -> None:
+    """A live run listed profile skills the ad does not ask for as missing."""
+    assert "- matched_skills: at most 5 profile skills the ad asks for," in SYSTEM
+    assert (
+        "- missing_skills: at most 5 skills the ad requires that are not in the "
+        "profile, written as in the ad; never list a profile skill.\n"
+    ) in SYSTEM
+    assert "- reason: one short sentence in English.\n" in SYSTEM
+
+
 def test_rating_prompt_holds_only_the_job() -> None:
     prompt = rating_prompt(_item())
     assert prompt == (
@@ -182,11 +194,8 @@ async def test_rate_job_returns_the_checked_job_and_stats() -> None:
         ("Python",),
         ("Java",),
     )
-    assert (job.missing_dropped, job.reason, job.languages) == (
-        0,
-        "Python fits, Java is missing.",
-        (),
-    )
+    assert (job.missing_dropped, job.rating_suspect) == (0, False)
+    assert (job.reason, job.languages) == ("Python fits, Java is missing.", ())
     assert outcome.stats == CallStats(
         duration_s=10.0, prompt_tokens=1500, cached_prompt_tokens=750, output_tokens=20
     )
@@ -207,7 +216,37 @@ async def test_the_model_cannot_credit_the_ads_requirements_to_the_profile() -> 
     # Python and SQL are profile skills, Rust is not in the ad.
     assert outcome.job.missing_skills == ("Kubernetes", "java")
     assert outcome.job.missing_dropped == 3
+    assert outcome.job.rating_suspect  # 3 of 5 contradict the checks
     assert len(outcome.job.reason) <= 100
+
+
+async def test_profile_skills_listed_as_missing_make_the_rating_suspect() -> None:
+    """The live-run pattern: the model lists the profile's own skills, which
+    the ad does not ask for, as missing and calls the job weak."""
+    content = _rating(
+        fit="weak",
+        matched=[],
+        missing=["Python", "TypeScript", "Docker", "PostgreSQL", "FastAPI"],
+        reason="Several profile technologies are not in the ad.",
+    )
+    outcome = await rate_job(
+        FakeModel([reply(content)]), SYSTEM, SCHEMA, _item(), SKILLS
+    )
+    assert isinstance(outcome, Rated)
+    job = outcome.job
+    assert (job.fit, job.missing_skills, job.missing_dropped) == ("weak", (), 5)
+    assert job.rating_suspect
+
+
+async def test_repeats_alone_never_make_a_rating_suspect() -> None:
+    content = _rating(missing=["Java", "java", "JAVA ", "Java", "Kubernetes"])
+    outcome = await rate_job(
+        FakeModel([reply(content)]), SYSTEM, SCHEMA, _item(), SKILLS
+    )
+    assert isinstance(outcome, Rated)
+    assert outcome.job.missing_skills == ("Java", "Kubernetes")
+    assert outcome.job.missing_dropped == 3  # stays as before: repeats count
+    assert not outcome.job.rating_suspect
 
 
 async def test_a_cut_off_reply_skips_the_job() -> None:
@@ -270,30 +309,46 @@ def test_matched_skills_keep_profile_skills_once() -> None:
 def test_missing_skills_must_occur_in_the_ad() -> None:
     text = "Erfahrung mit Kubernetes, C++ und Projekt\N{EN DASH}Management. JavaScript."
     written = ["Kubernetes", "C++", "Projekt-Management", "Java", "Rust"]
-    assert missing_skills(written, text, []) == (
-        "Kubernetes",
-        "C++",
-        "Projekt-Management",
+    assert check_missing(written, text, []) == MissingCheck(
+        ("Kubernetes", "C++", "Projekt-Management"), distinct=5, contradicted=2
     )
 
 
 def test_missing_skills_are_cut_and_take_at_most_five_entries() -> None:
     text = "Kubernetesadministration, A, B, C, D, E, F"
-    assert missing_skills(["Kubernetesadministration"], text, []) == ()
-    assert missing_skills(["A", "B", "a", "C", "D", "E"], text, []) == (
-        "A",
-        "B",
-        "C",
-        "D",
+    assert check_missing(["Kubernetesadministration"], text, []) == MissingCheck(
+        (), distinct=1, contradicted=1
     )
-    assert missing_skills([" ", "A "], text, []) == ("A",)
+    # Repeats and empty entries count for neither side.
+    assert check_missing(["A", "B", "a", "C", "D", "E"], text, []) == MissingCheck(
+        ("A", "B", "C", "D"), distinct=4, contradicted=0
+    )
+    assert check_missing([" ", "A "], text, []) == MissingCheck(
+        ("A",), distinct=1, contradicted=0
+    )
 
 
 def test_missing_skills_drop_profile_skills_after_normalizing() -> None:
     text = "PostgreSQL, Docker und Kubernetes"
-    assert missing_skills(["postgresql", "DOCKER", "Kubernetes"], text, SKILLS) == (
-        "Kubernetes",
+    written = ["postgresql", "DOCKER", "Kubernetes", "Docker"]
+    assert check_missing(written, text, SKILLS) == MissingCheck(
+        ("Kubernetes",), distinct=3, contradicted=2
     )
+
+
+@pytest.mark.parametrize(
+    ("distinct", "contradicted", "suspect"),
+    [
+        (0, 0, False),
+        (1, 1, False),  # one contradiction is not enough
+        (4, 2, False),  # exactly half
+        (3, 2, True),
+        (5, 3, True),
+        (5, 5, True),
+    ],
+)
+def test_is_suspect(distinct: int, contradicted: int, suspect: bool) -> None:
+    assert is_suspect(MissingCheck((), distinct, contradicted)) is suspect
 
 
 @pytest.mark.parametrize(

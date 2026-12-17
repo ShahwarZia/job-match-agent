@@ -476,6 +476,7 @@ def test_match_json_output(
     assert job["prescore"] == {"hits": ["Python"], "total": 15}
     assert (job["matched_skills"], job["missing_skills"]) == (["Python"], ["C++"])
     assert job["missing_dropped"] == 1  # Rust is not in the ad
+    assert job["rating_suspect"] is False  # one contradiction is not enough
     sentence = "Gute Deutsch- und Englischkenntnisse in Wort und Schrift"
     assert job["languages"] == [
         {
@@ -1056,12 +1057,20 @@ def test_format_pipeline_event_lines() -> None:
         "[  20.0 s] pre-score: 12 of 30 ads name a profile skill, best 6/15"
     )
     rating = RatingEvent(
-        elapsed_s=51.3, index=2, count=5, ref="1-S", stats=STATS, fit="partial"
+        elapsed_s=51.3,
+        index=2,
+        count=5,
+        ref="1-S",
+        stats=STATS,
+        fit="partial",
+        suspect=False,
     )
     assert cli.format_event(rating) == (
         "[  51.3 s] rating 2/5 1-S: 31.2 s, 1480 prompt tokens (402 cached), "
         "96 output -> partial"
     )
+    suspect = rating.model_copy(update={"fit": "weak", "suspect": True})
+    assert cli.format_event(suspect).endswith("96 output -> weak (suspect)")
     skipped = RatingSkippedEvent(
         elapsed_s=51.3,
         index=2,
@@ -1142,6 +1151,7 @@ def _item(
         matched_skills=(),
         missing_skills=(),
         missing_dropped=0,
+        rating_suspect=False,
         reason="Few overlaps.",
         languages=languages,
     )
@@ -1193,6 +1203,13 @@ def test_format_table_without_city_and_languages() -> None:
     # "-" for no requirement found, never "no gap".
     assert cli.format_table([_item()]).splitlines()[1] == (
         "1  weak  4/12    Data Engineer  Beispiel AG  -     -          Few overlaps."
+    )
+
+
+def test_format_table_marks_a_suspect_rating() -> None:
+    suspect = _item().model_copy(update={"rating_suspect": True})
+    assert cli.format_table([suspect]).splitlines()[1] == (
+        "1  weak?  4/12    Data Engineer  Beispiel AG  -     -          Few overlaps."
     )
 
 

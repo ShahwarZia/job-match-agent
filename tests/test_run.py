@@ -85,7 +85,8 @@ async def test_profile_mode_runs_every_step_in_code_but_the_ratings() -> None:
     script: list[ChatResult | Exception] = [
         rating_reply("strong", matched=["Python", "SQL"], reason="Close."),
         rating_reply("partial", reason="Python fits."),
-        rating_reply("weak", matched=[], reason="Another trade."),
+        # Profile skills listed as missing: the rating is suspect.
+        rating_reply("weak", matched=[], missing=["Python", "Django"]),
     ]
     result, events, model = await _run(script, board, clock=clock)
 
@@ -108,6 +109,8 @@ async def test_profile_mode_runs_every_step_in_code_but_the_ratings() -> None:
     assert [job.ref for job in result.jobs] == ["A2", "B1", "A1"]
     strong, partial, weak = result.jobs
     assert (strong.fit, partial.fit, weak.fit) == ("strong", "partial", "weak")
+    # A suspect rating keeps its place: the order is fit, then pre-score.
+    assert (strong.rating_suspect, weak.rating_suspect) == (False, True)
     assert strong.prescore == Prescore(hits=("Python", "SQL", "Docker"), total=15)
     assert partial.prescore == Prescore(hits=("Python", "Django"), total=15)
     # The language check runs on every ad, rated or not.
@@ -168,6 +171,10 @@ async def test_profile_mode_runs_every_step_in_code_but_the_ratings() -> None:
         "strong",
     )
     assert rating.stats.prompt_tokens == 1500
+    assert not rating.suspect
+    last = events[6]
+    assert isinstance(last, RatingEvent)
+    assert (last.ref, last.fit, last.suspect) == ("A1", "weak", True)
     assert result.events == tuple(events)
     assert result.duration_s == 36.0
 

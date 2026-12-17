@@ -251,6 +251,7 @@ async def _rate(
                 ref=ref,
                 stats=outcome.stats,
                 fit=outcome.job.fit,
+                suspect=outcome.job.rating_suspect,
             )
         )
     return rated, skipped, "done"

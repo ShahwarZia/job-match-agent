@@ -355,7 +355,8 @@ def format_event(event: MatchEvent) -> str:
             f"({stats.cached_prompt_tokens} cached), {stats.output_tokens} output"
         )
         if isinstance(event, RatingEvent):
-            return f"{call} -> {event.fit}"
+            suspect = " (suspect)" if event.suspect else ""
+            return f"{call} -> {event.fit}{suspect}"
         return f"{call} -> skipped: {event.reason}"
     if isinstance(event, RatingStopEvent):
         return (
@@ -384,14 +385,15 @@ def format_event(event: MatchEvent) -> str:
 
 
 def format_table(items: Sequence[RatedJob]) -> str:
-    """Plain table: rank, fit, skills (pre-score as hits/profile skills),
-    title, employer, city, languages, reason; then one line per unclear
-    language requirement, with its ad sentence."""
+    """Plain table: rank, fit ("weak?" when the rating is suspect), skills
+    (pre-score as hits/profile skills), title, employer, city, languages,
+    reason; then one line per unclear language requirement, with its ad
+    sentence."""
     header = ("#", "fit", "skills", "title", "employer", "city", "languages", "reason")
     rows = [header] + [
         (
             str(rank),
-            item.fit,
+            item.fit + ("?" if item.rating_suspect else ""),
             f"{item.prescore.score}/{item.prescore.total}",
             _clip(item.title, 45),
             _clip(item.employer, 25),
