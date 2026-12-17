@@ -27,9 +27,11 @@ class Search:
 @dataclass(frozen=True)
 class Searched:
     """The job lists of the successful searches, in search order, each in
-    BA order, and how many searches reached the BA and failed."""
+    BA order, with the place of each, and how many searches reached the BA
+    and failed."""
 
     results: tuple[tuple[JobSummary, ...], ...]
+    places: tuple[str, ...]  # one per result
     calls: int
     errors: int
 
@@ -56,6 +58,7 @@ async def run_searches(
     """Run ``searches`` one after another until the time budget is spent.
     A failed search is counted and emitted, never retried here."""
     results: list[tuple[JobSummary, ...]] = []
+    places: list[str] = []
     calls = errors = 0
     for search in searches:
         if budget.spent():
@@ -71,8 +74,9 @@ async def run_searches(
             continue
         jobs = tuple(found.jobs[:size])
         results.append(jobs)
+        places.append(search.where)
         emit(_event(search, budget, results=len(jobs), total=found.total, error=False))
-    return Searched(tuple(results), calls, errors)
+    return Searched(tuple(results), tuple(places), calls, errors)
 
 
 def _event(

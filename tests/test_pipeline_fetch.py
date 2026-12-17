@@ -26,6 +26,7 @@ from job_match_agent.pipeline import (
     found_refs,
     pick_refs,
     profile_searches,
+    ref_places,
     run_searches,
 )
 
@@ -136,6 +137,7 @@ async def test_run_searches_in_order_with_the_size() -> None:
         budget=_budget(),
         emit=events.append,
     )
+    assert searched.places == ("Kiel", "Kiel")
     assert board.searched == [
         SearchCall("Koch", "Kiel", 25, 25),
         SearchCall("Bäcker", "Kiel", 10, 25),
@@ -171,6 +173,7 @@ async def test_a_failed_search_is_counted_and_the_next_one_runs() -> None:
     )
     assert len(searched.results) == 1
     assert (searched.calls, searched.errors) == (2, 1)
+    assert searched.places == ("Kiel",)
     assert [(e.what, e.results, e.total, e.error) for e in events] == [
         ("Koch", 0, 0, True),
         ("Bäcker", 1, 1, False),
@@ -243,6 +246,24 @@ async def test_fetch_every_ad_in_order_untrimmed() -> None:
     assert fetched.ads == (FetchedAd("A", long_ad), FetchedAd("B", ad("B")))
     assert fetched.ads[0].details.description == "x" * 5000
     assert (fetched.failed, fetched.not_read) == ((), ())
+
+
+def test_ref_places_take_the_first_search_that_found_the_ref() -> None:
+    results = (_jobs("A", "B"), _jobs("B", "C"))
+    assert ref_places(results, ("Kiel", "Hamburg")) == {
+        "A": "Kiel",
+        "B": "Kiel",
+        "C": "Hamburg",
+    }
+    assert ref_places((), ()) == {}
+
+
+async def test_fetched_ads_keep_their_place() -> None:
+    board = FakeBoard()
+    fetched = await fetch_ads(
+        board, ["A", "B"], budget=_budget(), places={"A": "Hamburg"}
+    )
+    assert [(a.ref, a.place) for a in fetched.ads] == [("A", "Hamburg"), ("B", None)]
 
 
 async def test_a_failed_ad_is_counted_and_never_retried() -> None:

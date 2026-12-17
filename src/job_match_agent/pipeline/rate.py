@@ -36,7 +36,7 @@ from job_match_agent.pipeline.prescore import Prescore, Prescored, ad_text
 from job_match_agent.profile.model import Profile
 from job_match_agent.schema import compact_errors
 from job_match_agent.text import normalize, phrase_pattern
-from job_match_agent.tools.results import first_city
+from job_match_agent.tools.results import job_city
 
 Fit = Literal["strong", "partial", "weak"]
 FIT_ORDER: dict[Fit, int] = {"strong": 0, "partial": 1, "weak": 2}
@@ -169,7 +169,7 @@ def rating_prompt(item: Prescored) -> str:
     lines = [
         f"Title: {details.title}",
         f"Employer: {details.employer}",
-        f"City: {first_city(details) or 'not given'}",
+        f"City: {job_city(details, item.ad.place) or 'not given'}",
         f"<ad>\n{description}\n</ad>",
     ]
     return "\n".join(lines)
@@ -226,7 +226,7 @@ def _checked(draft: _Draft, item: Prescored, skills: Sequence[str]) -> RatedJob:
         ref=item.ad.ref,
         title=details.title,
         employer=details.employer,
-        city=first_city(details),
+        city=job_city(details, item.ad.place),
         link=ba_link(item.ad.ref),
         external_url=details.external_url,
         prescore=item.prescore,

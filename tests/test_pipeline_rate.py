@@ -165,6 +165,26 @@ def test_rating_prompt_without_city_and_description() -> None:
     assert "City: not given\n<ad>\n\n</ad>" in prompt
 
 
+async def test_the_city_is_the_searched_place() -> None:
+    """In the prompt and in the rated job: the location that was searched."""
+    item = _item()
+    kiel = item.ad.details.locations[0]
+    assert kiel.address is not None
+    hamburg = kiel.model_copy(
+        update={"address": kiel.address.model_copy(update={"city": "Hamburg"})}
+    )
+    details = item.ad.details.model_copy(update={"locations": [hamburg, kiel]})
+    searched = Prescored(FetchedAd("R1", details, "Kiel"), item.prescore)
+    unsearched = Prescored(FetchedAd("R1", details), item.prescore)
+    assert "City: Kiel\n" in rating_prompt(searched)
+    assert "City: Hamburg\n" in rating_prompt(unsearched)
+    outcome = await rate_job(
+        FakeModel([reply(_rating())]), SYSTEM, SCHEMA, searched, SKILLS
+    )
+    assert isinstance(outcome, Rated)
+    assert outcome.job.city == "Kiel"
+
+
 # The call
 
 

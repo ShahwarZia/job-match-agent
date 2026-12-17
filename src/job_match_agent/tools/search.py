@@ -21,7 +21,7 @@ from job_match_agent.tools.args import (
     _parse,
 )
 from job_match_agent.tools.notes import repeat_search_note, search_next_steps
-from job_match_agent.tools.results import _job_board_error, _to_json, first_city
+from job_match_agent.tools.results import _job_board_error, _to_json, job_city
 
 MAX_PAGE_SIZE = 500  # JobsucheClient.search accepts size 1 to 500
 
@@ -57,6 +57,7 @@ class SearchTools:
         self._job_board_errors = 0
         self._repeated_calls = 0
         self._results: list[tuple[JobSummary, ...]] = []
+        self._places: list[str] = []  # the where of each successful search
         self._searched: set[tuple[str, str, int]] = set()  # successful searches
 
     @property
@@ -79,6 +80,11 @@ class SearchTools:
         """The jobs of each successful search, in search order, each in BA
         order: all of them, not only the ones shown to the model."""
         return tuple(self._results)
+
+    @property
+    def places(self) -> tuple[str, ...]:
+        """The place of each successful search, in the order of ``results``."""
+        return tuple(self._places)
 
     def specs(self) -> tuple[ToolSpec, ...]:
         """The tool spec. It states the limit from the settings, never the
@@ -148,6 +154,7 @@ class SearchTools:
         self._searched.add(key)
         jobs = tuple(found.jobs[: self._search_size])
         self._results.append(jobs)
+        self._places.append(args.where)
         return _to_json(
             {
                 "total": found.total,
@@ -155,7 +162,7 @@ class SearchTools:
                     {
                         "title": job.title,
                         "employer": job.employer,
-                        "city": first_city(job),
+                        "city": job_city(job, args.where),
                     }
                     for job in jobs[: self._shown_results]
                 ],
