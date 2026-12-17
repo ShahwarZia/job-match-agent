@@ -5,78 +5,25 @@ short search terms leave the PC. Facts for the report come from
 ``JobTools.details``, never from the model's retelling of a tool result.
 """
 
-import json
 from collections.abc import Mapping
 
-from jobsuche_client import JobBase, JobDetails, JobsucheClient, JobsucheError
-from pydantic import BaseModel, ConfigDict, Field, JsonValue, ValidationError
+from jobsuche_client import JobDetails, JobsucheClient, JobsucheError
 
 from job_match_agent.llm.chat import ToolCall, ToolMessage, ToolSpec
-from job_match_agent.schema import compact_errors, model_schema
+from job_match_agent.schema import model_schema
+from job_match_agent.tools.args import (
+    _ARG_MODELS,
+    GET_JOB_DETAILS,
+    SEARCH_JOBS,
+    JobDetailsArgs,
+    SearchJobsArgs,
+    _InvalidArguments,
+    _parse,
+)
+from job_match_agent.tools.results import _job_board_error, _to_json, first_city
 
-SEARCH_JOBS = "search_jobs"
-GET_JOB_DETAILS = "get_job_details"
 MAX_PAGE_SIZE = 500  # JobsucheClient.search accepts size 1 to 500
 MAX_HINT_REFS = 5  # refs named in a next-steps hint; each costs prompt tokens
-ERROR_PREFIX = "Error: "
-
-
-def is_error_result(content: str) -> bool:
-    """True if a tool result reports an error, also after a ``Note:`` line.
-
-    Results are compact JSON or one-line texts, so a real newline only ever
-    follows the ``Note:`` line.
-    """
-    return content.startswith(ERROR_PREFIX) or f"\n{ERROR_PREFIX}" in content
-
-
-class _Args(BaseModel):
-    """Tool arguments: whitespace is stripped, unknown arguments are ignored.
-
-    ``JobTools`` tells the model which unknown arguments it ignored, which is
-    cheaper on CPU than rejecting the call and spending another model turn.
-    """
-
-    model_config = ConfigDict(str_strip_whitespace=True, extra="ignore")
-
-
-# No docstrings on the argument models: Pydantic would copy them into the
-# schema as a top-level description, repeating the ToolSpec description.
-
-
-class SearchJobsArgs(_Args):
-    what: str = Field(
-        min_length=2,
-        max_length=80,
-        description=(
-            "Job title or skill keywords, e.g. 'Softwareentwickler Python'. "
-            "Short search terms only."
-        ),
-    )
-    where: str = Field(
-        min_length=2,
-        max_length=60,
-        description="City or region in Germany, e.g. 'Hamburg'.",
-    )
-    radius_km: int = Field(
-        default=25, ge=0, le=100, description="Search radius around 'where' in km."
-    )
-
-
-class JobDetailsArgs(_Args):
-    ref: str = Field(
-        min_length=1, description="The 'ref' of a job returned by search_jobs."
-    )
-
-
-_ARG_MODELS: dict[str, type[_Args]] = {
-    SEARCH_JOBS: SearchJobsArgs,
-    GET_JOB_DETAILS: JobDetailsArgs,
-}
-
-
-class _InvalidArguments(Exception):
-    """Tool arguments failed validation. The message is the tool result."""
 
 
 class JobTools:
@@ -320,16 +267,6 @@ class JobTools:
         )
 
 
-def _parse[A: _Args](model: type[A], call: ToolCall) -> A:
-    """Validate ``call.arguments``; raise ``_InvalidArguments`` with a short text."""
-    try:
-        return model.model_validate(call.arguments)
-    except ValidationError as exc:
-        raise _InvalidArguments(
-            f"Error: invalid arguments for {call.name}: {compact_errors(exc)}"
-        ) from None
-
-
 def _calls(count: int) -> str:
     return "1 call" if count == 1 else f"{count} calls"
 
@@ -341,23 +278,3 @@ def _search_key(args: SearchJobsArgs) -> tuple[str, str, int]:
 
 def _normalize(text: str) -> str:
     return " ".join(text.split()).casefold()
-
-
-def _job_board_error(exc: JobsucheError) -> str:
-    """Short text for a BA failure, without the URL."""
-    if exc.status_code is None:
-        return "Error: the job board did not respond."
-    return f"Error: the job board returned HTTP {exc.status_code}."
-
-
-def first_city(job: JobBase) -> str | None:
-    """The first city among the job's locations, if any."""
-    for location in job.locations:
-        if location.address is not None and location.address.city:
-            return location.address.city
-    return None
-
-
-def _to_json(value: JsonValue) -> str:
-    """Compact JSON with umlauts kept as they are: fewer prompt tokens."""
-    return json.dumps(value, ensure_ascii=False, separators=(",", ":"))

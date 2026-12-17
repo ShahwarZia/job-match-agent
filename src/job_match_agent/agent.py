@@ -28,7 +28,8 @@ from job_match_agent.llm.chat import (
 )
 from job_match_agent.profile import Profile, profile_text
 from job_match_agent.schema import compact_errors, model_schema
-from job_match_agent.tools import JobTools, first_city, is_error_result
+from job_match_agent.tools.jobs import JobTools
+from job_match_agent.tools.results import first_city, is_error_result
 
 # Plain aliases, not ``type`` statements: Pydantic would give a ``type`` alias
 # its own $defs entry, and the report schema must stay flat.

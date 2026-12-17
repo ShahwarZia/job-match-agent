@@ -50,7 +50,7 @@ from job_match_agent.profile import (
     load_profile,
     save_profile,
 )
-from job_match_agent.tools import JobTools
+from job_match_agent.tools.jobs import JobTools
 
 EXIT_OK = 0
 EXIT_RUNTIME = 1
