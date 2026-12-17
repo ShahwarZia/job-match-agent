@@ -6,8 +6,8 @@ A job search on Germany's public job board (Bundesagentur für Arbeit, BA) retur
 
 ## Demo
 
-<!-- ![A match run in the terminal](docs/demo.gif) -->
 ![A match run in the terminal](docs/demo.gif)
+
 This is how one rated job looks in the terminal (the job is invented):
 
 ```
