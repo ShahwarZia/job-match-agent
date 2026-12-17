@@ -9,7 +9,8 @@ from typing import Literal, cast
 
 from pydantic import BaseModel, ConfigDict, Field, ValidationError
 
-from job_match_agent.agent.base import _Frozen
+from job_match_agent.base import _Frozen
+from job_match_agent.language.check import LanguageCheck
 from job_match_agent.llm.chat import JsonObject
 from job_match_agent.schema import compact_errors, model_schema
 from job_match_agent.tools.jobs import JobTools
@@ -62,7 +63,8 @@ class ReportDraft(BaseModel):
 
 
 class ReportItem(_Frozen):
-    """One ranked job. Title, employer and city come from the BA, not the model."""
+    """One ranked job. Title, employer and city come from the BA, not the
+    model; the language checks come from code (step 4 of ``run_agent``)."""
 
     ref: str
     fit: Fit
@@ -72,6 +74,7 @@ class ReportItem(_Frozen):
     matched_skills: tuple[str, ...]
     missing_skills: tuple[str, ...]
     reason: str
+    languages: tuple[LanguageCheck, ...] = ()
 
 
 def report_schema(refs: Sequence[str]) -> JsonObject:

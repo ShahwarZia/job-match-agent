@@ -4,8 +4,8 @@ from typing import Annotated, Literal
 
 from pydantic import Field
 
-from job_match_agent.agent.base import _Frozen
 from job_match_agent.agent.report import ReportItem
+from job_match_agent.base import _Frozen
 from job_match_agent.llm.chat import JsonObject
 
 StopReason = Literal["model_done", "max_calls", "time_budget", "cut_off"]
