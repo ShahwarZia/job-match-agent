@@ -6,9 +6,10 @@
 2. Fetch every ad found: deduplicated, at most ``max_ads``, round-robin
    across the searches, one after another.
 3. Pre-score every ad by the profile skills it names, and check its
-   language requirements against the profile.
-4. Rate the top ``rate`` ads by pre-score, one model call each, while the
-   time budget allows another call as long as the last one.
+   language requirements against the profile. With ``hide_language_gaps``,
+   ads with a required language gap leave the pool here.
+4. Rate the top ``rate`` ads of the pool by pre-score, one model call each,
+   while the time budget allows another call as long as the last one.
 5. Order: fit (strong, partial, weak), then pre-score.
 """
 
@@ -26,6 +27,7 @@ from job_match_agent.llm.chat import ChatModel
 from job_match_agent.pipeline.events import (
     Counts,
     FetchEvent,
+    LanguageFilterEvent,
     MatchEvent,
     MatchResult,
     Mode,
@@ -37,6 +39,7 @@ from job_match_agent.pipeline.events import (
     UnratedJob,
 )
 from job_match_agent.pipeline.fetch import fetch_ads, found_refs, pick_refs
+from job_match_agent.pipeline.filters import NO_FILTERS, MatchFilters, has_required_gap
 from job_match_agent.pipeline.limits import DEFAULT_MATCH_LIMITS, MatchLimits
 from job_match_agent.pipeline.links import ba_link
 from job_match_agent.pipeline.prescore import Prescored, prescore_ads, top
@@ -67,6 +70,7 @@ async def run_match(
     request: str | None,
     *,
     limits: MatchLimits = DEFAULT_MATCH_LIMITS,
+    filters: MatchFilters = NO_FILTERS,
     on_event: Callable[[MatchEvent], None] = _ignore,
     clock: Callable[[], float] = time.monotonic,
 ) -> MatchResult:
@@ -136,9 +140,22 @@ async def run_match(
         )
     )
 
-    # 4. Rate the top ads.
     ranked = top(prescored, len(prescored))
-    chosen = ranked[: limits.rate]
+    hidden: list[Prescored] = []
+    pool = ranked
+    if filters.hide_language_gaps:
+        pool = []
+        for item in ranked:
+            gap = has_required_gap(languages[item.ad.ref])
+            (hidden if gap else pool).append(item)
+        emit(
+            LanguageFilterEvent(
+                elapsed_s=budget.elapsed(), ads=len(ranked), hidden=len(hidden)
+            )
+        )
+
+    # 4. Rate the top ads of the pool.
+    chosen = pool[: limits.rate]
     rated, skipped, rating_stop = await _rate(
         model, profile, chosen, languages, budget, emit
     )
@@ -149,7 +166,7 @@ async def run_match(
     rated_refs = {job.ref for job in jobs}
     unrated = [
         _unrated(item, languages[item.ad.ref])
-        for item in ranked
+        for item in pool
         if item.ad.ref not in rated_refs
     ]
     counts = Counts(
@@ -160,6 +177,7 @@ async def run_match(
         read=len(fetched.ads),
         failed=len(fetched.failed),
         not_read=len(fetched.not_read),
+        hidden_language=len(hidden),
         to_rate=len(chosen),
         rated=len(jobs),
         skipped=skipped,
@@ -169,6 +187,7 @@ async def run_match(
         counts=counts,
         jobs=tuple(jobs),
         unrated=tuple(unrated),
+        hidden=tuple(_unrated(item, languages[item.ad.ref]) for item in hidden),
         events=tuple(events),
         duration_s=budget.elapsed(),
     )

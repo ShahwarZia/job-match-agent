@@ -49,6 +49,15 @@ class PrescoreEvent(_Frozen):
     skills: int  # the profile's skills
 
 
+class LanguageFilterEvent(_Frozen):
+    """Ads with a required language gap left out before rating."""
+
+    kind: Literal["language_filter"] = "language_filter"
+    elapsed_s: float
+    ads: int
+    hidden: int
+
+
 class RatingEvent(_Frozen):
     kind: Literal["rating"] = "rating"
     elapsed_s: float
@@ -88,6 +97,7 @@ MatchEvent = Annotated[
     | StopEvent
     | FetchEvent
     | PrescoreEvent
+    | LanguageFilterEvent
     | RatingEvent
     | RatingSkippedEvent
     | RatingStopEvent,
@@ -106,6 +116,7 @@ class Counts(_Frozen):
     read: int
     failed: int
     not_read: int
+    hidden_language: int  # ads hidden for a required language gap
     to_rate: int
     rated: int
     skipped: int
@@ -113,8 +124,8 @@ class Counts(_Frozen):
 
 
 class UnratedJob(_Frozen):
-    """A fetched job the model did not rate: not chosen, skipped or not
-    reached. Everything here comes from code."""
+    """A fetched job the model did not rate: not chosen, skipped, not
+    reached, or hidden. Everything here comes from code."""
 
     ref: str
     title: str
@@ -129,6 +140,7 @@ class UnratedJob(_Frozen):
 class MatchResult(_Frozen):
     counts: Counts
     jobs: tuple[RatedJob, ...]  # by fit, then pre-score
-    unrated: tuple[UnratedJob, ...]  # by pre-score
+    unrated: tuple[UnratedJob, ...]  # could have been rated; by pre-score
+    hidden: tuple[UnratedJob, ...]  # required language gap; by pre-score
     events: tuple[MatchEvent, ...]
     duration_s: float

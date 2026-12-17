@@ -12,6 +12,7 @@ from job_match_agent.pipeline import (
     CallStats,
     Counts,
     FetchEvent,
+    LanguageFilterEvent,
     MatchResult,
     Prescore,
     PrescoreEvent,
@@ -140,6 +141,10 @@ def test_format_pipeline_event_lines() -> None:
     assert output.format_event(skipped).endswith(
         "96 output -> skipped: cut off at the token limit"
     )
+    language = LanguageFilterEvent(elapsed_s=20.0, ads=29, hidden=18)
+    assert output.format_event(language) == (
+        "[  20.0 s] language filter: 18 of 29 ads hidden (language gap)"
+    )
     stop = RatingStopEvent(elapsed_s=590.0, rated=3, count=5)
     assert output.format_event(stop) == (
         "[ 590.0 s] rating stopped: time budget, 3 of 5 tried"
@@ -156,6 +161,7 @@ def _counts(**changes: Any) -> Counts:
         "read": 24,
         "failed": 0,
         "not_read": 0,
+        "hidden_language": 0,
         "to_rate": 5,
         "rated": 5,
         "skipped": 0,
@@ -186,6 +192,14 @@ def _counts(**changes: Any) -> Counts:
             "found 24, read 24, rated 2 of 5 (1 skipped), time budget",
         ),
         ({"rated": 4, "skipped": 1}, "found 24, read 24, rated 4 of 5 (1 skipped)"),
+        (
+            {"found": 29, "read": 29, "hidden_language": 18},
+            "found 29, read 29, 18 hidden (language gap), rated 5",
+        ),
+        (
+            {"read": 23, "failed": 1, "hidden_language": 3},
+            "found 24, read 23 (1 failed), 3 hidden (language gap), rated 5",
+        ),
         (
             {"found": 0, "read": 0, "to_rate": 0, "rated": 0},
             "found 0, read 0, rated 0",
@@ -218,7 +232,9 @@ def _item(
 
 
 def _result(counts: Counts, jobs: tuple[RatedJob, ...]) -> MatchResult:
-    return MatchResult(counts=counts, jobs=jobs, unrated=(), events=(), duration_s=1.0)
+    return MatchResult(
+        counts=counts, jobs=jobs, unrated=(), hidden=(), events=(), duration_s=1.0
+    )
 
 
 def test_format_result() -> None:
@@ -232,6 +248,11 @@ def test_format_result() -> None:
     )
     skipped = _counts(rated=0, skipped=5)
     assert output.format_result(_result(skipped, ())).endswith("\n\nNo job was rated.")
+    all_hidden = _counts(hidden_language=24, to_rate=0, rated=0)
+    assert output.format_result(_result(all_hidden, ())) == (
+        "found 24, read 24, 24 hidden (language gap), rated 0\n\n"
+        "Every ad read has a language gap, so no job was rated."
+    )
 
 
 def test_format_json() -> None:

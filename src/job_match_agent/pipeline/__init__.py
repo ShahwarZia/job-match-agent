@@ -3,6 +3,7 @@
 from job_match_agent.pipeline.events import (
     Counts,
     FetchEvent,
+    LanguageFilterEvent,
     MatchEvent,
     MatchResult,
     Mode,
@@ -20,6 +21,11 @@ from job_match_agent.pipeline.fetch import (
     fetch_ads,
     found_refs,
     pick_refs,
+)
+from job_match_agent.pipeline.filters import (
+    NO_FILTERS,
+    MatchFilters,
+    has_required_gap,
 )
 from job_match_agent.pipeline.limits import (
     DEFAULT_MATCH_LIMITS,
@@ -73,6 +79,7 @@ __all__ = [
     "MAX_RATE",
     "MAX_REASON_CHARS",
     "MAX_SKILLS",
+    "NO_FILTERS",
     "RATE_DESCRIPTION_CHARS",
     "RATING_NUM_PREDICT",
     "SCHEMA_REASON_CHARS",
@@ -82,7 +89,9 @@ __all__ = [
     "Fetched",
     "FetchedAd",
     "Fit",
+    "LanguageFilterEvent",
     "MatchEvent",
+    "MatchFilters",
     "MatchLimits",
     "MatchResult",
     "MissingCheck",
@@ -107,6 +116,7 @@ __all__ = [
     "cut_reason",
     "fetch_ads",
     "found_refs",
+    "has_required_gap",
     "is_suspect",
     "matched_skills",
     "pick_refs",

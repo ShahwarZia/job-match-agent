@@ -461,6 +461,7 @@ def test_match_json_output(
         "read": 25,
         "failed": 0,
         "not_read": 0,
+        "hidden_language": 0,
         "to_rate": 1,
         "rated": 1,
         "skipped": 0,
@@ -631,6 +632,45 @@ def test_skipped_ratings_do_not_stop_the_run(
     )
     assert "-> skipped: invalid reply: Invalid JSON" in events[7]
     assert "SECRET" not in out + err
+
+
+def _no_german(tmp_path: Path) -> Path:
+    """The sample profile without German: every fixture ad has a required
+    gap ("Gute Deutsch- und Englischkenntnisse")."""
+    profile = sample_profile()
+    english = tuple(entry for entry in profile.languages if entry.language != "German")
+    assert len(english) == len(profile.languages) - 1
+    return write_profile(tmp_path, profile.model_copy(update={"languages": english}))
+
+
+@pytest.mark.parametrize("as_json", [False, True])
+def test_hide_language_gaps(
+    as_json: bool,
+    tmp_path: Path,
+    load_fixture: Loader,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    patched = patch(monkeypatch, [], ba_router(load_fixture))
+    argv = ["match", "--profile", str(_no_german(tmp_path)), "--hide-language-gaps"]
+
+    assert cli.main(argv + (["--json"] if as_json else [])) == 0
+    out, err = capsys.readouterr()
+    assert patched.model is not None and patched.model.received == []  # no rating
+    assert "language filter: 25 of 25 ads hidden (language gap)" in err
+    if not as_json:
+        assert out.splitlines() == [
+            "found 25, read 25, 25 hidden (language gap), rated 0",
+            "",
+            "Every ad read has a language gap, so no job was rated.",
+        ]
+        return
+    result = json.loads(out)
+    assert result["counts"]["hidden_language"] == 25
+    assert (result["jobs"], result["unrated"]) == ([], [])
+    hidden = result["hidden"][0]
+    assert hidden["link"] == f"{BA_LINK}{REF1}"
+    assert [check["verdict"] for check in hidden["languages"]] == ["gap", "ok"]
 
 
 def test_every_rating_skipped(
@@ -822,6 +862,7 @@ def test_rate_accepts_its_bounds(value: str) -> None:
         model=None,
         json=False,
         rate=5,
+        hide_language_gaps=False,
         request=None,
     )
 

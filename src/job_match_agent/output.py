@@ -18,6 +18,7 @@ from job_match_agent.language.check import LanguageCheck
 from job_match_agent.pipeline.events import (
     Counts,
     FetchEvent,
+    LanguageFilterEvent,
     MatchEvent,
     MatchResult,
     PrescoreEvent,
@@ -32,6 +33,7 @@ from job_match_agent.profile.extract import Extraction
 NO_JOBS = "No jobs found."
 NOTHING_READ = "No job ads could be read, so no job was rated."
 NOTHING_RATED = "No job was rated."
+ALL_HIDDEN = "Every ad read has a language gap, so no job was rated."
 UNCLEAR_SENTENCE_CHARS = 120  # an unclear requirement's ad sentence
 APPLY_SCHEMES = ("http", "https")  # other external URLs are kept in JSON only
 
@@ -80,6 +82,8 @@ def format_result(result: MatchResult) -> str:
         body = NO_JOBS
     elif not counts.read:
         body = NOTHING_READ
+    elif counts.hidden_language == counts.read:
+        body = ALL_HIDDEN
     elif not result.jobs:
         body = NOTHING_RATED
     else:
@@ -88,13 +92,16 @@ def format_result(result: MatchResult) -> str:
 
 
 def format_counts(counts: Counts) -> str:
-    """ "found 24, read 23 (1 failed), rated 5", with what fell short."""
+    """ "found 24, read 23 (1 failed), rated 5", with what fell short and
+    what was hidden."""
     read_notes = []
     if counts.failed:
         read_notes.append(f"{counts.failed} failed")
     if counts.not_read:
         read_notes.append(f"{counts.not_read} not read, time budget")
     read = f"read {counts.read}" + (f" ({', '.join(read_notes)})" if read_notes else "")
+    if counts.hidden_language:
+        read += f", {counts.hidden_language} hidden (language gap)"
     rated = f"rated {counts.rated}"
     if counts.rated != counts.to_rate:
         rated += f" of {counts.to_rate}"
@@ -131,6 +138,11 @@ def _event_line(event: MatchEvent) -> str:
         return (
             f"{prefix} pre-score: {event.with_hits} of {event.ads} ads name a "
             f"profile skill, best {event.best}/{event.skills}"
+        )
+    if isinstance(event, LanguageFilterEvent):
+        return (
+            f"{prefix} language filter: {event.hidden} of {event.ads} ads hidden "
+            "(language gap)"
         )
     if isinstance(event, RatingEvent | RatingSkippedEvent):
         stats = event.stats

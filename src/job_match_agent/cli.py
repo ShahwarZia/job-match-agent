@@ -4,9 +4,10 @@
 the CV, extracts a profile in one model call and saves it for review. That
 call is the only one that sees the CV.
 
-``job-match match [--profile PATH] [--model NAME] [--rate N] [--json]
-[REQUEST]`` searches with the profile (or turns REQUEST into searches),
-reads every ad found and rates the best N, one model call each.
+``job-match match [--profile PATH] [--model NAME] [--rate N]
+[--hide-language-gaps] [--json] [REQUEST]`` searches with the profile (or
+turns REQUEST into searches), reads every ad found and rates the best N, one
+model call each.
 
 Trace lines go to stderr; the profile, or the counts line and the jobs, go
 to stdout. ``output.py`` writes their text. The CV text is never printed.
@@ -35,6 +36,7 @@ from job_match_agent.output import (
     format_result,
 )
 from job_match_agent.pipeline.events import MatchEvent
+from job_match_agent.pipeline.filters import MatchFilters
 from job_match_agent.pipeline.limits import (
     DEFAULT_MATCH_LIMITS,
     MAX_RATE,
@@ -77,6 +79,7 @@ class MatchArgs:
     model: str | None
     json: bool
     rate: int
+    hide_language_gaps: bool
     request: str | None  # None: profile mode
 
 
@@ -149,6 +152,14 @@ def parse_args(argv: Sequence[str] | None) -> ProfileArgs | MatchArgs:
             f"call each (default: {DEFAULT_RATE})"
         ),
     )
+    match.add_argument(
+        "--hide-language-gaps",
+        action="store_true",
+        help=(
+            "before rating, hide ads that require a language level above your "
+            "profile's; unclear and optional requirements stay"
+        ),
+    )
     match.add_argument("--json", action="store_true", help="print JSON")
     match.add_argument(
         "request",
@@ -174,6 +185,7 @@ def parse_args(argv: Sequence[str] | None) -> ProfileArgs | MatchArgs:
         model=namespace.model,
         json=namespace.json,
         rate=namespace.rate,
+        hide_language_gaps=namespace.hide_language_gaps,
         request=namespace.request,
     )
 
@@ -259,6 +271,7 @@ async def _run(model: OllamaChat, profile: Profile, args: MatchArgs) -> int:
             profile,
             args.request,
             limits=MatchLimits(rate=args.rate),
+            filters=MatchFilters(hide_language_gaps=args.hide_language_gaps),
             on_event=_print_event,
         )
     counts = result.counts
