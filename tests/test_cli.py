@@ -30,6 +30,7 @@ from job_match_agent.agent import (
     StopEvent,
     ToolCallEvent,
 )
+from job_match_agent.language import LanguageCheck, LanguageName, Level, Verdict
 from job_match_agent.llm import (
     ChatResult,
     ContextOverflowError,
@@ -381,11 +382,13 @@ def test_match_prints_events_and_table(
     assert cli.main(["match", "--profile", str(profile_path), REQUEST]) == 0
 
     out, err = capsys.readouterr()
+    # The fixture ad asks for "Gute Deutsch- und Englischkenntnisse": B2 and
+    # B2; the sample profile has German B2 and English C1.
     assert out.splitlines() == [
         "#  fit     title                                          employer  city  "
-        "reason",
+        "languages                      reason",
         "1  strong  Softwareentwickler / Test Engineer C++ und P…  Cs2 ITEC  Kiel  "
-        "Python and FastAPI match.",
+        "German B2: ok; English B2: ok  Python and FastAPI match.",
     ]
     events = err.splitlines()
     assert len(events) == 8
@@ -418,6 +421,27 @@ def test_match_json_output(
     result = json.loads(out)
     assert [item["ref"] for item in result["items"]] == [REF1]
     assert result["items"][0]["employer"] == "Cs2 ITEC"
+    sentence = "Gute Deutsch- und Englischkenntnisse in Wort und Schrift"
+    assert result["items"][0]["languages"] == [
+        {
+            "language": "German",
+            "required_level": "B2",
+            "optional": False,
+            "in_profile": True,
+            "your_level": "B2",
+            "verdict": "ok",
+            "sentence": sentence,
+        },
+        {
+            "language": "English",
+            "required_level": "B2",
+            "optional": False,
+            "in_profile": True,
+            "your_level": "C1",
+            "verdict": "ok",
+            "sentence": sentence,
+        },
+    ]
     assert result["stop_reason"] == "model_done"
     assert result["report_skipped"] is False
     assert [event["kind"] for event in result["events"]][-2:] == [
@@ -918,17 +942,92 @@ def test_format_event_lines() -> None:
     )
 
 
-def test_format_table_without_city() -> None:
-    item = ReportItem(
+def _item(
+    languages: tuple[LanguageCheck, ...] = (), city: str | None = None
+) -> ReportItem:
+    return ReportItem(
         ref="1-S",
         fit="weak",
         title="Data Engineer",
         employer="Beispiel AG",
-        city=None,
+        city=city,
         matched_skills=(),
         missing_skills=(),
         reason="Few overlaps.",
+        languages=languages,
     )
-    assert cli.format_table([item]).splitlines()[1] == (
-        "1  weak  Data Engineer  Beispiel AG  -     Few overlaps."
+
+
+def _check(
+    required: Level | None,
+    verdict: Verdict,
+    *,
+    language: LanguageName = "German",
+    optional: bool = False,
+    in_profile: bool = True,
+    yours: Level | None = "B2",
+    sentence: str = "Deutschkenntnisse erforderlich",
+) -> LanguageCheck:
+    return LanguageCheck(
+        language=language,
+        required_level=required,
+        optional=optional,
+        in_profile=in_profile,
+        your_level=yours,
+        verdict=verdict,
+        sentence=sentence,
     )
+
+
+def test_format_table_without_city_and_languages() -> None:
+    # "-" for no requirement found, never "no gap".
+    assert cli.format_table([_item()]).splitlines()[1] == (
+        "1  weak  Data Engineer  Beispiel AG  -     -          Few overlaps."
+    )
+
+
+@pytest.mark.parametrize(
+    ("checks", "expected"),
+    [
+        ((), "-"),
+        (
+            (
+                _check("C1", "gap"),
+                _check("B2", "ok", language="English", optional=True, yours="C1"),
+            ),
+            "German C1: gap (you B2); English B2 plus: ok",
+        ),
+        (
+            (_check("B2", "gap", language="French", in_profile=False, yours=None),),
+            "French B2: gap (not in profile)",
+        ),
+        ((_check(None, "unclear"),), "German: unclear"),
+        ((_check(None, "unclear", optional=True),), "German plus: unclear"),
+        ((_check(None, "ok", yours="C2"),), "German: ok"),
+        (
+            (_check("C1", "unclear", yours=None),),
+            "German C1: unclear (no level in profile)",
+        ),
+    ],
+)
+def test_format_languages(checks: tuple[LanguageCheck, ...], expected: str) -> None:
+    assert cli.format_languages(checks) == expected
+
+
+def test_unclear_requirements_below_the_table() -> None:
+    long_sentence = "Englischkenntnisse für " + "Kunden " * 30
+    items = [
+        _item((_check("B2", "ok"),), city="Kiel"),
+        _item(
+            (
+                _check(None, "unclear"),
+                _check(None, "unclear", language="English", sentence=long_sentence),
+            )
+        ),
+    ]
+    lines = cli.format_table(items).splitlines()
+    assert lines[3:] == [
+        "",
+        "row 2, German: Deutschkenntnisse erforderlich",
+        f"row 2, English: {long_sentence[: cli.UNCLEAR_SENTENCE_CHARS - 1]}…",
+    ]

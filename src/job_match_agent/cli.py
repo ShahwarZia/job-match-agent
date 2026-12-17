@@ -36,6 +36,7 @@ from job_match_agent.agent.loop import run_agent
 from job_match_agent.agent.prompts import default_request
 from job_match_agent.agent.report import AgentError, ReportItem
 from job_match_agent.cv import MAX_CV_CHARS, CvError, read_cv
+from job_match_agent.language.check import LanguageCheck
 from job_match_agent.llm.chat import ReplyCutOffError
 from job_match_agent.llm.ollama import ContextOverflowError, OllamaChat, OllamaError
 from job_match_agent.profile.extract import (
@@ -58,6 +59,7 @@ EXIT_USAGE = 2
 BA_TIMEOUT_S = 15.0
 MATCH_NUM_PREDICT = 512  # the report bounds in agent/report.py are sized for this
 NOTHING_RATED = "No job details were fetched, so no job was rated."
+UNCLEAR_SENTENCE_CHARS = 120  # an unclear requirement's ad sentence below the table
 MODEL_HELP = "Ollama model (default: OLLAMA_MODEL or llama3.2:3b)"
 
 
@@ -288,27 +290,57 @@ def format_event(event: AgentEvent) -> str:
 
 
 def format_table(items: Sequence[ReportItem]) -> str:
-    """Plain table: rank, fit, title, employer, city, reason."""
+    """Plain table: rank, fit, title, employer, city, languages, reason; then
+    one line per unclear language requirement, with its ad sentence."""
     if not items:
         return "No matching jobs found."
-    rows = [("#", "fit", "title", "employer", "city", "reason")] + [
+    rows = [("#", "fit", "title", "employer", "city", "languages", "reason")] + [
         (
             str(rank),
             item.fit,
             _clip(item.title, 45),
             _clip(item.employer, 25),
             item.city or "-",
+            format_languages(item.languages),
             item.reason,
         )
         for rank, item in enumerate(items, start=1)
     ]
     # The last column (reason) is not padded.
-    widths = [max(len(row[column]) for row in rows) for column in range(5)]
+    widths = [max(len(row[column]) for row in rows) for column in range(6)]
     lines = []
     for row in rows:
         cells = [cell.ljust(width) for cell, width in zip(row, widths, strict=False)]
-        lines.append("  ".join([*cells, row[5]]))
+        lines.append("  ".join([*cells, row[6]]))
+    unclear = [
+        f"row {rank}, {check.language}: {_clip(check.sentence, UNCLEAR_SENTENCE_CHARS)}"
+        for rank, item in enumerate(items, start=1)
+        for check in item.languages
+        if check.verdict == "unclear"
+    ]
+    if unclear:
+        lines += ["", *unclear]
     return "\n".join(lines)
+
+
+def format_languages(checks: Sequence[LanguageCheck]) -> str:
+    """ "German C1: gap (you B2); English B2 plus: ok", or "-" when the ad
+    states no language requirement that was found."""
+    return "; ".join(_language_cell(check) for check in checks) or "-"
+
+
+def _language_cell(check: LanguageCheck) -> str:
+    name: str = check.language
+    if check.required_level is not None:
+        name += f" {check.required_level}"
+    if check.optional:
+        name += " plus"
+    if check.verdict == "gap":
+        detail = f"you {check.your_level}" if check.in_profile else "not in profile"
+        return f"{name}: gap ({detail})"
+    if check.verdict == "unclear" and check.required_level is not None:
+        return f"{name}: unclear (no level in profile)"
+    return f"{name}: {check.verdict}"
 
 
 def _clip(text: str, limit: int) -> str:

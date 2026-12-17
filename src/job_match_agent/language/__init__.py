@@ -9,6 +9,13 @@ from job_match_agent.language.ad import (
     ad_requirements,
     sentence_requirements,
 )
+from job_match_agent.language.check import (
+    LanguageCheck,
+    Verdict,
+    check_languages,
+    profile_levels,
+    verdict,
+)
 from job_match_agent.language.dataset import (
     MIN_PHONE_DIGITS,
     OUTCOMES,
@@ -86,6 +93,7 @@ __all__ = [
     "Group",
     "Kind",
     "Label",
+    "LanguageCheck",
     "LabelFile",
     "LabelLevel",
     "LabeledSentence",
@@ -99,8 +107,10 @@ __all__ = [
     "Requirement",
     "Scored",
     "Token",
+    "Verdict",
     "ad_requirements",
     "broad_languages",
+    "check_languages",
     "codes_in",
     "collect",
     "collection_json",
@@ -116,6 +126,7 @@ __all__ = [
     "lowest",
     "measure",
     "normalize",
+    "profile_levels",
     "rank",
     "score",
     "sentence_id",
@@ -123,5 +134,6 @@ __all__ = [
     "split_sentences",
     "tally",
     "tokenize",
+    "verdict",
     "wordings_in",
 ]

@@ -184,6 +184,48 @@ async def test_full_run(load_fixture: Loader) -> None:
     assert result.items[0].city == "Kiel"
 
 
+async def test_language_check_reads_the_untrimmed_ad(load_fixture: Loader) -> None:
+    details = load_fixture("ba/details_v4.json")  # a copy; the file stays as is
+    details["stellenangebotsBeschreibung"] += (
+        "\n" + "Wir bieten viel. " * 100 + "\nSehr gute Französischkenntnisse (C1)"
+    )
+    search = load_fixture("ba/search_v6_arbeit.json")
+
+    def route(request: httpx.Request) -> httpx.Response:
+        if request.url.path.endswith("/pc/v6/jobs"):
+            return httpx.Response(200, json=search)
+        return httpx.Response(200, json=details)
+
+    model = FakeModel(
+        [
+            reply("", search_call()),
+            reply("", details_call(REF1)),
+            reply("Done."),
+            report_reply(report_item(REF1, "strong")),
+        ],
+        clock=FakeClock(),
+    )
+    transport = httpx.MockTransport(route)
+    async with JobsucheClient(transport=transport, max_retries=0) as client:
+        tools = JobTools(client)
+        result = await run_agent(model, tools, PROFILE, REQUEST, clock=FakeClock())
+
+    # The model saw the description cut to 1,500 characters, without French.
+    tool_result = model.received[2].messages[6]
+    assert isinstance(tool_result, ToolMessage)
+    assert "Französisch" not in tool_result.content
+    (item,) = result.items
+    assert [
+        (c.language, c.required_level, c.your_level, c.verdict) for c in item.languages
+    ] == [
+        ("German", "B2", "B2", "ok"),
+        ("English", "B2", "C1", "ok"),
+        ("French", "C1", None, "gap"),
+    ]
+    # The report schema the model fills is unchanged: no languages in it.
+    assert "languages" not in str(report_schema([REF1]))
+
+
 async def test_event_details(load_fixture: Loader) -> None:
     result, _, _, _ = await run(
         load_fixture,

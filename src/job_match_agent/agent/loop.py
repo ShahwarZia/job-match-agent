@@ -7,6 +7,8 @@
    item per fetched job. Skipped when no job details were fetched.
 3. Facts from code: report items survive only for jobs whose details were
    fetched; title, employer and city come from those details.
+4. Language check in code: each item gets the language requirements of its
+   untrimmed ad text, compared with the profile's languages.
 """
 
 import time
@@ -35,6 +37,7 @@ from job_match_agent.agent.prompts import (
     system_prompt,
 )
 from job_match_agent.agent.report import _check_facts, parse_report, report_schema
+from job_match_agent.language.check import check_languages
 from job_match_agent.llm.chat import (
     ChatModel,
     ChatResult,
@@ -180,6 +183,18 @@ async def run_agent(
             refs_dropped=dropped,
             refs_missing=missing,
         )
+    )
+
+    # 4. Language check in code, on the untrimmed ad text.
+    items = tuple(
+        item.model_copy(
+            update={
+                "languages": check_languages(
+                    profile.languages, tools.details[item.ref].description
+                )
+            }
+        )
+        for item in items
     )
     return AgentResult(
         items=items,
