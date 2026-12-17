@@ -1,6 +1,6 @@
 """The job-search profile: made once from the CV, reviewed, used by every match."""
 
-from job_match_agent.profile.check import CvText, check_profile, normalize
+from job_match_agent.profile.check import CvText, check_profile
 from job_match_agent.profile.extract import (
     PROFILE_NUM_PREDICT,
     Extraction,
@@ -61,7 +61,6 @@ __all__ = [
     "extraction_prompt",
     "extraction_system_prompt",
     "load_profile",
-    "normalize",
     "profile_schema",
     "save_profile",
 ]

@@ -9,6 +9,13 @@ from job_match_agent.pipeline.fetch import (
     pick_refs,
 )
 from job_match_agent.pipeline.limits import DEFAULT_MATCH_LIMITS, Budget, MatchLimits
+from job_match_agent.pipeline.prescore import (
+    Prescore,
+    Prescored,
+    ad_text,
+    prescore_ads,
+    top,
+)
 from job_match_agent.pipeline.search import (
     Search,
     Searched,
@@ -22,12 +29,17 @@ __all__ = [
     "Fetched",
     "FetchedAd",
     "MatchLimits",
+    "Prescore",
+    "Prescored",
     "Search",
     "SearchEvent",
     "Searched",
+    "ad_text",
     "fetch_ads",
     "found_refs",
     "pick_refs",
+    "prescore_ads",
     "profile_searches",
     "run_searches",
+    "top",
 ]
