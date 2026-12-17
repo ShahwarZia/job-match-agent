@@ -287,6 +287,34 @@ def test_format_json() -> None:
     assert output.format_json(result) == result.model_dump_json(indent=2)
 
 
+# Each kind the JSON encoder leaves raw: DEL, a C1 control, the 8-bit CSI
+# and a bidi override; C0 such as ESC the encoder escapes itself.
+UNSAFE_TITLE = "Data\x7f Engineer\x85 \x9b31m\N{RIGHT-TO-LEFT OVERRIDE}x\x1b"
+
+
+def test_format_json_escapes_what_the_encoder_leaves_raw() -> None:
+    item = _item().model_copy(update={"title": UNSAFE_TITLE})
+    result = _result(_counts(rated=1, to_rate=1), (item,))
+    text = output.format_json(result)
+    assert all(char.isprintable() or char in "\n" for char in text)
+    assert r"Data\u007f Engineer\u0085 \u009b31m\u202ex\u001b" in text
+    assert MatchResult.model_validate_json(text) == result
+
+
+def test_format_profile_escapes_like_the_json() -> None:
+    profile = sample_profile().model_copy(update={"city": "Kiel\x9b\u2066"})
+    text = output.format_profile(profile)
+    assert r'"city": "Kiel\u009b\u2066"' in text
+    assert text.replace(r"\u009b\u2066", "") == sample_profile().model_dump_json(
+        indent=2
+    )
+
+
+def test_escape_json_leaves_other_text_alone() -> None:
+    text = '{"a": "Zürich – 東京 \\u0085\\n"}'
+    assert output.escape_json(text) == text
+
+
 def _check(
     required: Level | None,
     verdict: Verdict,
