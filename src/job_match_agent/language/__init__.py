@@ -1,14 +1,12 @@
 """Language requirements in job ads, compared with the profile in code."""
 
 from job_match_agent.language.ad import (
-    MAX_AFTER,
-    MAX_BRACKET,
-    MAX_MODES,
     MAX_SENTENCE_CHARS,
     Requirement,
     ad_requirements,
     sentence_requirements,
 )
+from job_match_agent.language.binding import MAX_AFTER, MAX_BRACKET, MAX_MODES
 from job_match_agent.language.check import (
     LanguageCheck,
     Verdict,
