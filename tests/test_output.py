@@ -102,7 +102,13 @@ def test_format_pipeline_event_lines() -> None:
     failed = search.model_copy(update={"error": True, "results": 0, "total": 0})
     assert output.format_event(failed).endswith("(25 km): error")
     fetch = FetchEvent(
-        elapsed_s=20.0, found=40, picked=30, read=30, failed=(), not_read=0
+        elapsed_s=20.0,
+        found=40,
+        picked=30,
+        read=30,
+        failed=(),
+        gone=(),
+        not_read=0,
     )
     assert output.format_event(fetch) == "[  20.0 s] fetched 30 of 30 ads (40 found)"
     short = fetch.model_copy(update={"read": 18, "failed": ("1-S", "2-S")})
@@ -110,6 +116,11 @@ def test_format_pipeline_event_lines() -> None:
     assert output.format_event(short) == (
         "[  20.0 s] fetched 18 of 30 ads (40 found), failed: 1-S, 2-S, "
         "10 not read (time budget)"
+    )
+    gone = short.model_copy(update={"gone": ("2-S",), "not_read": 0})
+    assert output.format_event(gone) == (
+        "[  20.0 s] fetched 18 of 30 ads (40 found), "
+        "failed: 1-S, 2-S (this job ad no longer exists)"
     )
     prescore = PrescoreEvent(elapsed_s=20.0, ads=30, with_hits=12, best=6, skills=15)
     assert output.format_event(prescore) == (
@@ -160,6 +171,7 @@ def _counts(**changes: Any) -> Counts:
         "found": 24,
         "read": 24,
         "failed": 0,
+        "gone": 0,
         "not_read": 0,
         "hidden_language": 0,
         "to_rate": 5,

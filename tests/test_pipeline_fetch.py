@@ -251,6 +251,23 @@ async def test_a_failed_ad_is_counted_and_never_retried() -> None:
     assert board.fetched == ["A", "B", "C"]
     assert [a.ref for a in fetched.ads] == ["A", "C"]
     assert fetched.failed == ("B",)
+    assert fetched.gone == ()
+
+
+async def test_an_ad_taken_down_is_failed_and_gone() -> None:
+    board = FakeBoard(ads={"A": board_error(404), "B": board_error(503)})
+    fetched = await fetch_ads(board, ["A", "B", "C"], budget=_budget())
+    assert [a.ref for a in fetched.ads] == ["C"]
+    assert fetched.failed == ("A", "B")
+    assert fetched.gone == ("A",)
+
+
+async def test_gone_ads_are_kept_when_the_budget_stops_fetching() -> None:
+    clock = FakeClock()
+    board = FakeBoard(ads={"A": board_error(404)}, clock=clock, seconds_per_call=4)
+    budget = _budget(clock, seconds=8.0)
+    fetched = await fetch_ads(board, ["A", "B", "C"], budget=budget)
+    assert (fetched.failed, fetched.gone, fetched.not_read) == (("A",), ("A",), ("C",))
 
 
 async def test_fetching_stops_when_the_budget_is_spent() -> None:
@@ -266,4 +283,9 @@ async def test_fetching_stops_when_the_budget_is_spent() -> None:
 
 async def test_fetch_nothing() -> None:
     fetched = await fetch_ads(FakeBoard(), [], budget=_budget())
-    assert (fetched.ads, fetched.failed, fetched.not_read) == ((), (), ())
+    assert (fetched.ads, fetched.failed, fetched.not_read, fetched.gone) == (
+        (),
+        (),
+        (),
+        (),
+    )

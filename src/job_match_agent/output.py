@@ -35,6 +35,7 @@ from job_match_agent.profile.model import Profile
 NO_JOBS = "No jobs found."
 NOTHING_READ = "No job ads could be read, so no job was rated."
 NOTHING_RATED = "No job was rated."
+GONE = "this job ad no longer exists"  # a fetch the BA answered with 404
 ALL_HIDDEN = "Every ad read has a language gap, so no job was rated."
 UNCLEAR_SENTENCE_CHARS = 120  # an unclear requirement's ad sentence
 APPLY_SCHEMES = ("http", "https")  # other external URLs are kept in JSON only
@@ -152,7 +153,8 @@ def _event_line(event: MatchEvent) -> str:
         found = "error" if event.error else f"{event.results} of {event.total}"
         return f"{prefix} search {what} {place}: {found}"
     if isinstance(event, FetchEvent):
-        failed = f", failed: {', '.join(event.failed)}" if event.failed else ""
+        refs = ", ".join(_failed_ref(ref, event.gone) for ref in event.failed)
+        failed = f", failed: {refs}" if event.failed else ""
         not_read = (
             f", {event.not_read} not read (time budget)" if event.not_read else ""
         )
@@ -245,6 +247,10 @@ def format_job(rank: int, item: RatedJob) -> str:
     if apply is not None:
         lines.append(f"{indent}apply: {apply}")
     return "\n".join(lines)
+
+
+def _failed_ref(ref: str, gone: Sequence[str]) -> str:
+    return f"{ref} ({GONE})" if ref in gone else ref
 
 
 def _apply_url(url: str | None) -> str | None:

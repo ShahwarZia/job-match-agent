@@ -125,6 +125,7 @@ async def run_match(
             picked=len(refs),
             read=len(fetched.ads),
             failed=fetched.failed,
+            gone=fetched.gone,
             not_read=len(fetched.not_read),
         )
     )
@@ -182,10 +183,11 @@ async def run_match(
     counts = Counts(
         mode=mode,
         ba_calls=search_calls + len(refs) - len(fetched.not_read),
-        ba_errors=search_errors + len(fetched.failed),
+        ba_errors=search_errors + len(fetched.failed) - len(fetched.gone),
         found=found_refs(results),
         read=len(fetched.ads),
         failed=len(fetched.failed),
+        gone=len(fetched.gone),
         not_read=len(fetched.not_read),
         hidden_language=len(hidden),
         to_rate=len(chosen),

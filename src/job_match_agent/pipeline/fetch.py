@@ -3,7 +3,9 @@
 The refs are taken round-robin across the searches (the first of each, then
 the second of each, ...), so one search term cannot fill the cap. Ads are
 fetched one after another; a failure is counted, never retried beyond the
-client's own retries. The descriptions stay untrimmed.
+client's own retries. A 404 means the ad was taken down after the search
+found it: it is a failure, but not an error of the BA. The descriptions stay
+untrimmed.
 """
 
 from collections.abc import Sequence
@@ -13,6 +15,8 @@ from jobsuche_client import JobDetails, JobsucheError, JobSummary
 
 from job_match_agent.board import JobBoard
 from job_match_agent.budget import Budget
+
+NOT_FOUND = 404  # the BA's answer for an ad that was taken down
 
 
 @dataclass(frozen=True)
@@ -26,6 +30,7 @@ class Fetched:
     ads: tuple[FetchedAd, ...]  # in pick order
     failed: tuple[str, ...]  # refs whose details call failed
     not_read: tuple[str, ...]  # refs left when the time budget was spent
+    gone: tuple[str, ...]  # the failed refs the BA no longer has (404)
 
 
 def pick_refs(results: Sequence[Sequence[JobSummary]], cap: int) -> list[str]:
@@ -51,11 +56,16 @@ async def fetch_ads(board: JobBoard, refs: Sequence[str], *, budget: Budget) -> 
     spent."""
     ads: list[FetchedAd] = []
     failed: list[str] = []
+    gone: list[str] = []
     for position, ref in enumerate(refs):
         if budget.spent():
-            return Fetched(tuple(ads), tuple(failed), tuple(refs[position:]))
+            return Fetched(
+                tuple(ads), tuple(failed), tuple(refs[position:]), tuple(gone)
+            )
         try:
             ads.append(FetchedAd(ref, await board.details(ref)))
-        except JobsucheError:
+        except JobsucheError as exc:
             failed.append(ref)
-    return Fetched(tuple(ads), tuple(failed), ())
+            if exc.status_code == NOT_FOUND:
+                gone.append(ref)
+    return Fetched(tuple(ads), tuple(failed), (), tuple(gone))
