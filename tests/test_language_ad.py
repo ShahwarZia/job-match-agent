@@ -369,23 +369,16 @@ def test_sentence_is_cut() -> None:
 DEV = Path(__file__).parents[1] / "evals" / "language" / "dev.json"
 
 
-# Wrong on dev since the old holdout joined it: headings glued into the
-# requirement ("Von Vorteil, aber kein Muss", "von Vorteil Gute ...") mark it
-# optional. The parser fix empties this set.
-KNOWN_WRONG = {"6842b4700b0e", "48c26367ed8e"}
-
-
 def test_dev_has_no_wrong() -> None:
     """The labeled dev sentences: unclear and missed are allowed, wrong is
-    not, except the known ones above. Only dev: holdout is measured once, by
-    hand."""
-    wrong = {
-        entry.id
+    not. Only dev: holdout is measured once, by hand."""
+    wrong = [
+        (entry.id, item)
         for entry, scored in measure(load_labels(DEV))
         for item in scored
         if item.outcome == "wrong"
-    }
-    assert wrong == KNOWN_WRONG
+    ]
+    assert wrong == []
 
 
 def test_dev_holds_the_old_holdout_once() -> None:

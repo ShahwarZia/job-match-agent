@@ -14,6 +14,13 @@ from job_match_agent.language.check import (
     profile_levels,
     verdict,
 )
+from job_match_agent.language.layout import (
+    MIN_WRAPPED_CHARS,
+    SECTION_HEADINGS,
+    is_section_heading,
+    join_wrapped_lines,
+    split_glued,
+)
 from job_match_agent.language.levels import (
     CODE,
     LEVELS,
@@ -56,6 +63,8 @@ __all__ = [
     "MAX_MODES",
     "MAX_RANGE",
     "MAX_SENTENCE_CHARS",
+    "MIN_WRAPPED_CHARS",
+    "SECTION_HEADINGS",
     "WORDING",
     "WORDINGS",
     "Group",
@@ -74,6 +83,8 @@ __all__ = [
     "codes_in",
     "find_groups",
     "is_range",
+    "is_section_heading",
+    "join_wrapped_lines",
     "language_from_name",
     "level_from_text",
     "levels_from",
@@ -82,6 +93,7 @@ __all__ = [
     "profile_levels",
     "rank",
     "sentence_requirements",
+    "split_glued",
     "split_sentences",
     "tokenize",
     "verdict",

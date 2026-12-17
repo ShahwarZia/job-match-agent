@@ -8,7 +8,7 @@ from collections.abc import Iterable, Sequence
 from typing import Literal, NamedTuple
 
 from evals.language.labels import Label, LabeledSentence, LabelFile
-from job_match_agent.language.ad import Requirement, sentence_requirements
+from job_match_agent.language.ad import Requirement, ad_requirements
 from job_match_agent.language.names import LanguageName
 
 Outcome = Literal["correct", "unclear", "missed", "wrong"]
@@ -60,9 +60,10 @@ def _outcome(label: Label | None, found: Requirement | None) -> Outcome:
 
 
 def measure(labels: LabelFile) -> list[tuple[LabeledSentence, list[Scored]]]:
-    """Every sentence of ``labels`` with its scored requirements."""
+    """Every sentence of ``labels`` with its scored requirements, read as a
+    whole ad would be: a glued heading in a sentence is split off first."""
     return [
-        (entry, score(entry.labels, sentence_requirements(entry.sentence)))
+        (entry, score(entry.labels, ad_requirements(entry.sentence)))
         for entry in labels.sentences
     ]
 

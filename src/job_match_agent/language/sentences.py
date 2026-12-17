@@ -11,6 +11,14 @@ with an inner period ("z.B.", "B.Sc.") or a number of one or two digits
 import re
 import unicodedata
 
+from job_match_agent.language.layout import (
+    BULLET,
+    HEADING_MARK,
+    INLINE_BULLET,
+    join_wrapped_lines,
+    split_glued,
+)
+
 # Casefolded, without the final period. Single letters and words with an
 # inner period need no entry.
 ABBREVIATIONS = frozenset(
@@ -49,9 +57,6 @@ ABBREVIATIONS = frozenset(
     }
 )
 
-_HEADING = re.compile(r"#+\s*")
-_BULLET = re.compile(r"(?:[-*+•–—·▪◦●■►➢✓✔→>]|\d{1,2}[.)])\s+")
-_INLINE_BULLET = re.compile("[•▪◦●■►➢✓✔]")
 _EMPHASIS = re.compile(r"\*{2,}")
 _CLOSERS = "\"')]}»«“”’"
 _OPENERS = "\"'([{„«»‚“"
@@ -59,21 +64,24 @@ _OPENERS = "\"'([{„«»‚“"
 
 def split_sentences(text: str) -> list[str]:
     """The sentences of ``text``, in order, NFKC-normalized, each on one line
-    with single spaces; empty ones are left out."""
+    with single spaces; empty ones are left out. Hard-wrapped lines are
+    joined first, and glued headings split off (``layout.py``)."""
     sentences: list[str] = []
-    for line in unicodedata.normalize("NFKC", text).splitlines():
-        for piece in _INLINE_BULLET.split(_EMPHASIS.sub("", line)):
-            sentences.extend(_sentences_in(_without_marks(piece)))
+    lines = unicodedata.normalize("NFKC", text).splitlines()
+    for line in join_wrapped_lines(lines):
+        for part in split_glued(_EMPHASIS.sub("", line)):
+            for piece in INLINE_BULLET.split(part):
+                sentences.extend(_sentences_in(_without_marks(piece)))
     return sentences
 
 
 def _without_marks(piece: str) -> str:
     """``piece`` without a leading heading mark or bullet."""
     piece = piece.strip()
-    heading = _HEADING.match(piece)
+    heading = HEADING_MARK.match(piece)
     if heading:
         piece = piece[heading.end() :]
-    bullet = _BULLET.match(piece)
+    bullet = BULLET.match(piece)
     if bullet:
         piece = piece[bullet.end() :]
     return piece
