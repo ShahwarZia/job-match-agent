@@ -1,5 +1,6 @@
 """Reading and writing the experiments' data files."""
 
+import os
 from pathlib import Path
 
 from pydantic import BaseModel, ValidationError
@@ -33,4 +34,17 @@ def write_new(path: Path, model: BaseModel) -> None:
     newline. An existing file is never replaced: ``FileExistsError``."""
     path.parent.mkdir(parents=True, exist_ok=True)
     with path.open("x", encoding="utf-8") as file:
-        file.write(model.model_dump_json(indent=2) + "\n")
+        file.write(_json(model))
+
+
+def replace_file(path: Path, model: BaseModel) -> None:
+    """Like ``write_new``, but replaces the file in one step: stopped halfway,
+    the old file stays as it was."""
+    path.parent.mkdir(parents=True, exist_ok=True)
+    partial = path.with_name(f".{path.name}.tmp")
+    partial.write_text(_json(model), encoding="utf-8")
+    os.replace(partial, path)
+
+
+def _json(model: BaseModel) -> str:
+    return model.model_dump_json(indent=2) + "\n"

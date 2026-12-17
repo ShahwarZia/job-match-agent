@@ -7,7 +7,7 @@ from fakes import FakeBoard, FakeClock, SearchCall, board_error, search_result
 from jobsuche_client import JobsucheError
 from pydantic import BaseModel
 
-from evals.files import DatasetError, load_file, write_new
+from evals.files import DatasetError, load_file, replace_file, write_new
 from evals.pace import PacedBoard
 
 
@@ -28,6 +28,14 @@ def test_write_never_replaces_a_file(tmp_path: Path) -> None:
     with pytest.raises(FileExistsError):
         write_new(path, _Note(city="Kiel"))
     assert path.read_text(encoding="utf-8") == "mine"
+
+
+def test_replace_file(tmp_path: Path) -> None:
+    path = tmp_path / "new" / "note.json"
+    replace_file(path, _Note(city="Kiel"))
+    replace_file(path, _Note(city="Köln"))
+    assert load_file(path, _Note) == _Note(city="Köln")
+    assert [entry.name for entry in path.parent.iterdir()] == ["note.json"]
 
 
 def test_load_errors_do_not_quote_the_file(tmp_path: Path) -> None:
