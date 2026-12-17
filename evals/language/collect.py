@@ -46,14 +46,14 @@ import argparse
 import asyncio
 import math
 import sys
-import time
-from collections.abc import Awaitable, Sequence
+from collections.abc import Sequence
 from datetime import date
 from pathlib import Path
 
-from jobsuche_client import JobDetails, JobsucheClient, JobsucheError, SearchResult
+from jobsuche_client import JobsucheClient, JobsucheError
 
 from evals.language.dataset import Ad, collect, collection_json
+from evals.pace import PacedBoard
 
 DEFAULT_QUERIES = (
     "Softwareentwickler",
@@ -68,26 +68,7 @@ DEFAULT_QUERIES = (
     "Kaufmann Büromanagement",
 )
 DEFAULT_OUT_DIR = Path("evals/language")
-MIN_INTERVAL_S = 1.0  # between BA requests
 BA_TIMEOUT_S = 15.0
-
-
-class _Pace:
-    """At most one BA request per second, measured from the end of the last
-    call. The client retries with a backoff of at least 1 s, so its retries
-    keep the pace too."""
-
-    def __init__(self) -> None:
-        self._last_end = -math.inf
-
-    async def run[T](self, call: Awaitable[T]) -> T:
-        delay = self._last_end + MIN_INTERVAL_S - time.monotonic()
-        if delay > 0:
-            await asyncio.sleep(delay)
-        try:
-            return await call
-        finally:
-            self._last_end = time.monotonic()
 
 
 async def fetch_ads(
@@ -97,16 +78,15 @@ async def fetch_ads(
     found: list[Ad] = []
     used: set[str] = set()
     failed = 0
-    pace = _Pace()
     async with JobsucheClient(
         timeout=BA_TIMEOUT_S, max_concurrency=1, backoff_base=1.0
     ) as client:
+        board = PacedBoard(client)
         for query in queries:
             if len(found) == ads:
                 break
-            search: Awaitable[SearchResult] = client.search(query, size=search_size)
             try:
-                result = await pace.run(search)
+                result = await board.search(query, size=search_size)
             except JobsucheError:
                 failed += 1
                 continue
@@ -117,9 +97,8 @@ async def fetch_ads(
                 if job.reference_number in used:
                     continue
                 used.add(job.reference_number)
-                fetch: Awaitable[JobDetails] = client.details(job.reference_number)
                 try:
-                    details = await pace.run(fetch)
+                    details = await board.details(job.reference_number)
                 except JobsucheError:
                     failed += 1
                     continue

@@ -65,4 +65,6 @@ omit = [
     "evals/language/check_labels.py",
     "evals/language/collect.py",
     "evals/language/measure.py",
+    "evals/rating/check_labels.py",
+    "evals/rating/freeze_ads.py",
 ]

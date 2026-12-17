@@ -5,10 +5,10 @@ from pathlib import Path
 import pytest
 from pydantic import JsonValue
 
+from evals.files import DatasetError
 from evals.language.dataset import (
     OUTCOMES,
     Ad,
-    DatasetError,
     Label,
     LabelFile,
     LabelLevel,

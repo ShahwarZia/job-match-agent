@@ -23,9 +23,9 @@ from collections.abc import Sequence
 from datetime import date
 from pathlib import Path
 
+from evals.files import DatasetError
 from evals.language.dataset import (
     OUTCOMES,
-    DatasetError,
     Label,
     Scored,
     load_labels,
