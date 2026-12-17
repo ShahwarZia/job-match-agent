@@ -1,7 +1,7 @@
 [project]
 name = "job-match-agent"
 version = "0.1.0"
-description = "Local job-match agent that ranks BA Jobsuche listings against a CV using an Ollama model"
+description = "Local job-match agent that rates BA Jobsuche listings against a reviewed profile using an Ollama model"
 readme = "README.md"
 license = "MIT"
 authors = [
