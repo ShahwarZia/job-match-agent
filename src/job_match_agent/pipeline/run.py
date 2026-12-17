@@ -6,10 +6,12 @@
 2. Fetch every ad found: deduplicated, at most ``max_ads``, round-robin
    across the searches, one after another.
 3. Pre-score every ad by the profile skills it names, and check its
-   language requirements against the profile.
-4. Rate the top ``rate`` ads by pre-score, one model call each, while the
-   time budget allows another call as long as the last one.
-5. Order: fit (strong, partial, weak), then pre-score.
+   language requirements against the profile. With ``hide_language_gaps``,
+   ads with a required language gap leave the pool here.
+4. Rate the top ``rate`` ads of the pool by pre-score, one model call each,
+   while the time budget allows another call as long as the last one.
+5. Order: fit (strong, partial, weak), then pre-score. With ``min_fit``,
+   rated jobs below it are hidden here, but never a suspect rating.
 """
 
 import time
@@ -26,6 +28,7 @@ from job_match_agent.llm.chat import ChatModel
 from job_match_agent.pipeline.events import (
     Counts,
     FetchEvent,
+    LanguageFilterEvent,
     MatchEvent,
     MatchResult,
     Mode,
@@ -37,7 +40,14 @@ from job_match_agent.pipeline.events import (
     UnratedJob,
 )
 from job_match_agent.pipeline.fetch import fetch_ads, found_refs, pick_refs
+from job_match_agent.pipeline.filters import (
+    NO_FILTERS,
+    MatchFilters,
+    has_required_gap,
+    is_below_fit,
+)
 from job_match_agent.pipeline.limits import DEFAULT_MATCH_LIMITS, MatchLimits
+from job_match_agent.pipeline.links import ba_link
 from job_match_agent.pipeline.prescore import Prescored, prescore_ads, top
 from job_match_agent.pipeline.rate import (
     FIT_ORDER,
@@ -66,6 +76,7 @@ async def run_match(
     request: str | None,
     *,
     limits: MatchLimits = DEFAULT_MATCH_LIMITS,
+    filters: MatchFilters = NO_FILTERS,
     on_event: Callable[[MatchEvent], None] = _ignore,
     clock: Callable[[], float] = time.monotonic,
 ) -> MatchResult:
@@ -135,20 +146,37 @@ async def run_match(
         )
     )
 
-    # 4. Rate the top ads.
     ranked = top(prescored, len(prescored))
-    chosen = ranked[: limits.rate]
+    hidden: list[Prescored] = []
+    pool = ranked
+    if filters.hide_language_gaps:
+        pool = []
+        for item in ranked:
+            gap = has_required_gap(languages[item.ad.ref])
+            (hidden if gap else pool).append(item)
+        emit(
+            LanguageFilterEvent(
+                elapsed_s=budget.elapsed(), ads=len(ranked), hidden=len(hidden)
+            )
+        )
+
+    # 4. Rate the top ads of the pool.
+    chosen = pool[: limits.rate]
     rated, skipped, rating_stop = await _rate(
         model, profile, chosen, languages, budget, emit
     )
 
     # 5. Order: fit, then pre-score (chosen is in pre-score order; sorted is
-    # stable).
-    jobs = sorted(rated, key=lambda job: FIT_ORDER[job.fit])
-    rated_refs = {job.ref for job in jobs}
+    # stable). With min_fit, jobs below it move to a list of their own.
+    jobs: list[RatedJob] = []
+    hidden_by_fit: list[RatedJob] = []
+    for job in sorted(rated, key=lambda job: FIT_ORDER[job.fit]):
+        below = filters.min_fit is not None and is_below_fit(job, filters.min_fit)
+        (hidden_by_fit if below else jobs).append(job)
+    rated_refs = {job.ref for job in rated}
     unrated = [
         _unrated(item, languages[item.ad.ref])
-        for item in ranked
+        for item in pool
         if item.ad.ref not in rated_refs
     ]
     counts = Counts(
@@ -159,15 +187,20 @@ async def run_match(
         read=len(fetched.ads),
         failed=len(fetched.failed),
         not_read=len(fetched.not_read),
+        hidden_language=len(hidden),
         to_rate=len(chosen),
-        rated=len(jobs),
+        rated=len(rated),
         skipped=skipped,
         rating_stop=rating_stop,
+        min_fit=filters.min_fit,
+        hidden_fit=len(hidden_by_fit),
     )
     return MatchResult(
         counts=counts,
         jobs=tuple(jobs),
         unrated=tuple(unrated),
+        hidden=tuple(_unrated(item, languages[item.ad.ref]) for item in hidden),
+        hidden_by_fit=tuple(hidden_by_fit),
         events=tuple(events),
         duration_s=budget.elapsed(),
     )
@@ -264,6 +297,8 @@ def _unrated(item: Prescored, languages: tuple[LanguageCheck, ...]) -> UnratedJo
         title=details.title,
         employer=details.employer,
         city=first_city(details),
+        link=ba_link(item.ad.ref),
+        external_url=details.external_url,
         prescore=item.prescore,
         languages=languages,
     )

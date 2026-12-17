@@ -8,6 +8,7 @@ from pydantic import Field
 from job_match_agent.agent.events import ModelCallEvent, StopEvent, ToolCallEvent
 from job_match_agent.base import _Frozen
 from job_match_agent.language.check import LanguageCheck
+from job_match_agent.pipeline.filters import MinFit
 from job_match_agent.pipeline.prescore import Prescore
 from job_match_agent.pipeline.rate import CallStats, Fit, RatedJob
 
@@ -49,6 +50,15 @@ class PrescoreEvent(_Frozen):
     skills: int  # the profile's skills
 
 
+class LanguageFilterEvent(_Frozen):
+    """Ads with a required language gap left out before rating."""
+
+    kind: Literal["language_filter"] = "language_filter"
+    elapsed_s: float
+    ads: int
+    hidden: int
+
+
 class RatingEvent(_Frozen):
     kind: Literal["rating"] = "rating"
     elapsed_s: float
@@ -88,6 +98,7 @@ MatchEvent = Annotated[
     | StopEvent
     | FetchEvent
     | PrescoreEvent
+    | LanguageFilterEvent
     | RatingEvent
     | RatingSkippedEvent
     | RatingStopEvent,
@@ -106,20 +117,25 @@ class Counts(_Frozen):
     read: int
     failed: int
     not_read: int
+    hidden_language: int  # ads hidden for a required language gap
     to_rate: int
     rated: int
     skipped: int
     rating_stop: RatingStop
+    min_fit: MinFit | None  # the minimum fit asked for
+    hidden_fit: int  # rated jobs hidden for a fit below min_fit
 
 
 class UnratedJob(_Frozen):
-    """A fetched job the model did not rate: not chosen, skipped or not
-    reached. Everything here comes from code."""
+    """A fetched job the model did not rate: not chosen, skipped, not
+    reached, or hidden. Everything here comes from code."""
 
     ref: str
     title: str
     employer: str
     city: str | None
+    link: str  # the BA's page of the job
+    external_url: str | None  # the employer's own page, as the BA gives it
     prescore: Prescore
     languages: tuple[LanguageCheck, ...]
 
@@ -127,6 +143,8 @@ class UnratedJob(_Frozen):
 class MatchResult(_Frozen):
     counts: Counts
     jobs: tuple[RatedJob, ...]  # by fit, then pre-score
-    unrated: tuple[UnratedJob, ...]  # by pre-score
+    unrated: tuple[UnratedJob, ...]  # could have been rated; by pre-score
+    hidden: tuple[UnratedJob, ...]  # required language gap; by pre-score
+    hidden_by_fit: tuple[RatedJob, ...]  # below min_fit; in the order of jobs
     events: tuple[MatchEvent, ...]
     duration_s: float

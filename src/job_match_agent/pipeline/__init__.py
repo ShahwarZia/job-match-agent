@@ -3,6 +3,7 @@
 from job_match_agent.pipeline.events import (
     Counts,
     FetchEvent,
+    LanguageFilterEvent,
     MatchEvent,
     MatchResult,
     Mode,
@@ -21,11 +22,19 @@ from job_match_agent.pipeline.fetch import (
     found_refs,
     pick_refs,
 )
+from job_match_agent.pipeline.filters import (
+    NO_FILTERS,
+    MatchFilters,
+    MinFit,
+    has_required_gap,
+    is_below_fit,
+)
 from job_match_agent.pipeline.limits import (
     DEFAULT_MATCH_LIMITS,
     MAX_RATE,
     MatchLimits,
 )
+from job_match_agent.pipeline.links import BA_DETAIL_URL, ba_link
 from job_match_agent.pipeline.prescore import (
     Prescore,
     Prescored,
@@ -65,12 +74,14 @@ from job_match_agent.pipeline.search import (
 )
 
 __all__ = [
+    "BA_DETAIL_URL",
     "DEFAULT_MATCH_LIMITS",
     "FIT_ORDER",
     "MAX_MISSING_CHARS",
     "MAX_RATE",
     "MAX_REASON_CHARS",
     "MAX_SKILLS",
+    "NO_FILTERS",
     "RATE_DESCRIPTION_CHARS",
     "RATING_NUM_PREDICT",
     "SCHEMA_REASON_CHARS",
@@ -80,9 +91,12 @@ __all__ = [
     "Fetched",
     "FetchedAd",
     "Fit",
+    "LanguageFilterEvent",
     "MatchEvent",
+    "MatchFilters",
     "MatchLimits",
     "MatchResult",
+    "MinFit",
     "MissingCheck",
     "Mode",
     "Prescore",
@@ -100,10 +114,13 @@ __all__ = [
     "Skipped",
     "UnratedJob",
     "ad_text",
+    "ba_link",
     "check_missing",
     "cut_reason",
     "fetch_ads",
     "found_refs",
+    "has_required_gap",
+    "is_below_fit",
     "is_suspect",
     "matched_skills",
     "pick_refs",

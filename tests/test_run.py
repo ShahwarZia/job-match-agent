@@ -20,8 +20,11 @@ from jobsuche_client import JobDetails, JobsucheError
 from job_match_agent.agent import ModelCallEvent, StopEvent, ToolCallEvent
 from job_match_agent.llm import ChatResult, OllamaError
 from job_match_agent.pipeline import (
+    NO_FILTERS,
     FetchEvent,
+    LanguageFilterEvent,
     MatchEvent,
+    MatchFilters,
     MatchLimits,
     MatchResult,
     Prescore,
@@ -61,6 +64,7 @@ async def _run(
     *,
     request: str | None = None,
     clock: FakeClock | None = None,
+    filters: MatchFilters = NO_FILTERS,
     **limits: float,
 ) -> tuple[MatchResult, list[MatchEvent], FakeModel]:
     clock = clock or FakeClock()
@@ -73,6 +77,7 @@ async def _run(
         PROFILE,
         request,
         limits=MatchLimits.model_validate(settings),
+        filters=filters,
         on_event=events.append,
         clock=clock,
     )
@@ -124,6 +129,12 @@ async def test_profile_mode_runs_every_step_in_code_but_the_ratings() -> None:
     [unrated] = result.unrated
     assert (unrated.ref, unrated.title, unrated.city) == ("B2", "Lager", "Kiel")
     assert unrated.prescore == Prescore(hits=(), total=15)
+    # Links from code: the BA page from the ref, the employer's URL as given.
+    detail_page = "https://www.arbeitsagentur.de/jobsuche/jobdetail/"
+    assert (strong.link, unrated.link) == (detail_page + "A2", detail_page + "B2")
+    fixture_url = ad("A2").external_url
+    assert fixture_url is not None and fixture_url.startswith("https://")
+    assert (strong.external_url, unrated.external_url) == (fixture_url, fixture_url)
     counts = result.counts
     assert counts.model_dump() == {
         "mode": "profile",
@@ -133,11 +144,15 @@ async def test_profile_mode_runs_every_step_in_code_but_the_ratings() -> None:
         "read": 4,
         "failed": 0,
         "not_read": 0,
+        "hidden_language": 0,
         "to_rate": 3,
         "rated": 3,
         "skipped": 0,
         "rating_stop": "done",
+        "min_fit": None,
+        "hidden_fit": 0,
     }
+    assert result.hidden_by_fit == ()
     assert [type(e) for e in events] == [
         SearchEvent,
         SearchEvent,
@@ -177,6 +192,88 @@ async def test_profile_mode_runs_every_step_in_code_but_the_ratings() -> None:
     assert (last.ref, last.fit, last.suspect) == ("A1", "weak", True)
     assert result.events == tuple(events)
     assert result.duration_s == 36.0
+
+
+HIDE_GAPS = MatchFilters(hide_language_gaps=True)
+
+
+async def test_language_gaps_are_hidden_before_rating() -> None:
+    """B1 requires German C1, the profile has B2: it leaves the pool, so the
+    top 3 come from the ads left."""
+    script: list[ChatResult | Exception] = [
+        rating_reply("strong"),
+        rating_reply("weak"),
+        rating_reply("partial"),
+    ]
+    result, events, model = await _run(script, filters=HIDE_GAPS)
+    rated_titles = [call.messages[1].content.split("\n")[0] for call in model.received]
+    assert rated_titles == ["Title: Python-Entwickler", "Title: Koch", "Title: Lager"]
+    assert [job.ref for job in result.jobs] == ["A2", "B2", "A1"]
+    [hidden] = result.hidden
+    assert (hidden.ref, hidden.title) == ("B1", "Backend")
+    [german] = hidden.languages
+    assert (german.required_level, german.verdict) == ("C1", "gap")
+    assert result.unrated == ()
+    assert (result.counts.hidden_language, result.counts.to_rate) == (1, 3)
+    kinds = [event.kind for event in events]
+    assert kinds[2:5] == ["fetch", "prescore", "language_filter"]
+    assert events[4] == LanguageFilterEvent(elapsed_s=6.0, ads=4, hidden=1)
+
+
+async def test_optional_and_unclear_gaps_stay() -> None:
+    ads: dict[str, JobDetails | JobsucheError] = {
+        "A1": ad("A1", "Optional", "Deutschkenntnisse (C1) von Vorteil."),
+        "A2": ad("A2", "Unclear", "Deutschkenntnisse."),
+        "B1": ad("B1", "Required", "Französischkenntnisse (B2)."),
+        "B2": ad("B2", "None", "Staplerschein."),
+    }
+    board = FakeBoard(
+        [search_result("A1", "A2"), search_result("B1", "B2")], ads, clock=FakeClock()
+    )
+    script: list[ChatResult | Exception] = [rating_reply()] * 3
+    result, _, _ = await _run(script, board, filters=HIDE_GAPS)
+    # French is not in the profile: a required gap.
+    assert [job.ref for job in result.hidden] == ["B1"]
+    assert sorted(job.ref for job in result.jobs) == ["A1", "A2", "B2"]
+    verdicts = {
+        job.ref: [(c.verdict, c.optional) for c in job.languages] for job in result.jobs
+    }
+    assert verdicts == {
+        "A1": [("gap", True)],
+        "A2": [("unclear", False)],
+        "B2": [],
+    }
+
+
+async def test_without_the_filter_nothing_is_hidden() -> None:
+    script: list[ChatResult | Exception] = [rating_reply()] * 3
+    result, events, _ = await _run(script)
+    assert result.hidden == ()
+    assert result.counts.hidden_language == 0
+    assert not any(isinstance(event, LanguageFilterEvent) for event in events)
+    assert "B1" in [job.ref for job in result.jobs]
+
+
+async def test_min_fit_hides_rated_jobs_but_never_a_suspect_one() -> None:
+    script: list[ChatResult | Exception] = [
+        rating_reply("partial"),  # A2
+        rating_reply("weak"),  # B1
+        # A1: profile skills listed as missing, so the rating is suspect.
+        rating_reply("weak", matched=[], missing=["Python", "Django"]),
+    ]
+    result, _, _ = await _run(script, filters=MatchFilters(min_fit="partial"))
+    assert [(job.ref, job.fit) for job in result.jobs] == [
+        ("A2", "partial"),
+        ("A1", "weak"),
+    ]
+    assert result.jobs[1].rating_suspect
+    # The hidden job keeps its whole rating and is not listed as unrated.
+    [hidden] = result.hidden_by_fit
+    assert (hidden.ref, hidden.fit, hidden.reason) == ("B1", "weak", "Good match.")
+    assert [check.language for check in hidden.languages] == ["German"]
+    assert [job.ref for job in result.unrated] == ["B2"]
+    counts = result.counts
+    assert (counts.rated, counts.min_fit, counts.hidden_fit) == (3, "partial", 1)
 
 
 async def test_request_mode_searches_with_the_agent() -> None:
