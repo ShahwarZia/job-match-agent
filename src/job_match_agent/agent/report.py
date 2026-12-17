@@ -7,11 +7,11 @@ employer and city come from those details.
 from collections.abc import Sequence
 from typing import Literal, cast
 
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, ConfigDict, Field, ValidationError
 
 from job_match_agent.agent.base import _Frozen
 from job_match_agent.llm.chat import JsonObject
-from job_match_agent.schema import model_schema
+from job_match_agent.schema import compact_errors, model_schema
 from job_match_agent.tools.jobs import JobTools
 from job_match_agent.tools.results import first_city
 
@@ -95,6 +95,17 @@ def report_schema(refs: Sequence[str]) -> JsonObject:
         },
         "required": ["items"],
     }
+
+
+def parse_report(content: str) -> ReportDraft:
+    """The model's report as a draft. Raises ``AgentError`` if it is not
+    valid JSON for the schema; the message leaves out input values."""
+    try:
+        return ReportDraft.model_validate_json(content)
+    except ValidationError as exc:
+        raise AgentError(
+            f"The model's report is not valid: {compact_errors(exc)}"
+        ) from None
 
 
 def _check_facts(

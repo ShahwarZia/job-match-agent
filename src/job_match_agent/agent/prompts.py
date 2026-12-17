@@ -4,11 +4,30 @@ reminder, the report request, and the default request."""
 import json
 from collections.abc import Sequence
 
+from job_match_agent.agent.limits import AgentLimits
 from job_match_agent.agent.report import MAX_REASON_CHARS, MAX_SKILLS
-from job_match_agent.llm.chat import JsonObject
+from job_match_agent.llm.chat import JsonObject, Message, UserMessage
 from job_match_agent.profile.model import Profile, Role
 
 TOOL_REMINDER = "Call another tool, or reply without a tool call if you have enough."
+
+
+def add_reminder(messages: list[Message], step: int, limits: AgentLimits) -> bool:
+    """Append ``TOOL_REMINDER`` before every gathering call after the first,
+    unless ``limits`` turn it off. Returns whether it was added."""
+    reminded = step > 1 and limits.tool_reminder
+    if reminded:
+        # llama3.2 shows the tool list only inside the last user message.
+        messages.append(UserMessage(content=TOOL_REMINDER))
+    return reminded
+
+
+def drop_reminder(messages: list[Message], reminded: bool) -> None:
+    """Remove the reminder ``add_reminder`` added, after a cut-off reply."""
+    # Drop the reminder too: the report call never follows one, as after
+    # max_calls.
+    if reminded:
+        messages.pop()
 
 
 def system_prompt(profile: Profile) -> str:

@@ -10,10 +10,8 @@
 """
 
 import time
-from collections.abc import Callable
+from collections.abc import Callable, Sequence
 from typing import Literal
-
-from pydantic import ValidationError
 
 from job_match_agent.agent.events import (
     AgentEvent,
@@ -25,14 +23,18 @@ from job_match_agent.agent.events import (
     StopReason,
     ToolCallEvent,
 )
-from job_match_agent.agent.limits import DEFAULT_LIMITS, AgentLimits
-from job_match_agent.agent.prompts import TOOL_REMINDER, report_prompt, system_prompt
-from job_match_agent.agent.report import (
-    AgentError,
-    ReportDraft,
-    _check_facts,
-    report_schema,
+from job_match_agent.agent.limits import (
+    DEFAULT_LIMITS,
+    AgentLimits,
+    report_reserve_reached,
 )
+from job_match_agent.agent.prompts import (
+    add_reminder,
+    drop_reminder,
+    report_prompt,
+    system_prompt,
+)
+from job_match_agent.agent.report import _check_facts, parse_report, report_schema
 from job_match_agent.llm.chat import (
     ChatModel,
     ChatResult,
@@ -40,11 +42,11 @@ from job_match_agent.llm.chat import (
     Message,
     ReplyCutOffError,
     SystemMessage,
+    ToolCall,
     ToolSpec,
     UserMessage,
 )
 from job_match_agent.profile.model import Profile
-from job_match_agent.schema import compact_errors
 from job_match_agent.tools.jobs import JobTools
 from job_match_agent.tools.results import is_error_result
 
@@ -133,41 +135,24 @@ async def run_agent(
     specs = tools.specs()
     stop_reason: StopReason = "max_calls"
     for step in range(1, limits.max_model_calls):
-        if elapsed() >= limits.time_budget_s - limits.report_reserve_s:
+        if report_reserve_reached(limits, elapsed()):
             stop_reason = "time_budget"
             break
-        reminded = step > 1 and limits.tool_reminder
-        if reminded:
-            # llama3.2 shows the tool list only inside the last user message.
-            messages.append(UserMessage(content=TOOL_REMINDER))
+        reminded = add_reminder(messages, step, limits)
         try:
             result = await call_model("gather", specs, None)
         except ReplyCutOffError:
-            # The cut-off reply and its tool calls are lost. Drop the reminder
-            # too: the report call never follows one, as after max_calls.
-            if reminded:
-                messages.pop()
+            # The cut-off reply and its tool calls are lost.
+            drop_reminder(messages, reminded)
             stop_reason = "cut_off"
             break
         messages.append(result.message)
         if not result.message.tool_calls:
             stop_reason = "model_done"
             break
-        for call in result.message.tool_calls:
-            repeats_before = tools.repeated_calls
-            tool_message = await tools.dispatch(call)
-            messages.append(tool_message)
-            emit(
-                ToolCallEvent(
-                    elapsed_s=elapsed(),
-                    step=step,
-                    name=call.name,
-                    arguments=call.arguments,
-                    error=is_error_result(tool_message.content),
-                    repeat=tools.repeated_calls > repeats_before,
-                    result_chars=len(tool_message.content),
-                )
-            )
+        await _run_tool_calls(
+            tools, result.message.tool_calls, messages, step, emit, elapsed
+        )
     emit(StopEvent(elapsed_s=elapsed(), reason=stop_reason))
 
     # 2. Report: one item per fetched job, no tools, constrained to the schema.
@@ -184,12 +169,7 @@ async def run_agent(
     schema = report_schema([ref for ref, _ in jobs])
     messages.append(UserMessage(content=report_prompt(schema, jobs)))
     result = await call_model("report", (), schema)
-    try:
-        draft = ReportDraft.model_validate_json(result.message.content)
-    except ValidationError as exc:
-        raise AgentError(
-            f"The model's report is not valid: {compact_errors(exc)}"
-        ) from None
+    draft = parse_report(result.message.content)
 
     # 3. Facts from code.
     items, dropped, missing = _check_facts(draft, tools)
@@ -208,3 +188,30 @@ async def run_agent(
         report_skipped=False,
         duration_s=elapsed(),
     )
+
+
+async def _run_tool_calls(
+    tools: JobTools,
+    calls: Sequence[ToolCall],
+    messages: list[Message],
+    step: int,
+    emit: Callable[[AgentEvent], None],
+    elapsed: Callable[[], float],
+) -> None:
+    """Run the model's tool calls in order. Each result goes to ``messages``
+    and gets a ``ToolCallEvent``."""
+    for call in calls:
+        repeats_before = tools.repeated_calls
+        tool_message = await tools.dispatch(call)
+        messages.append(tool_message)
+        emit(
+            ToolCallEvent(
+                elapsed_s=elapsed(),
+                step=step,
+                name=call.name,
+                arguments=call.arguments,
+                error=is_error_result(tool_message.content),
+                repeat=tools.repeated_calls > repeats_before,
+                result_chars=len(tool_message.content),
+            )
+        )

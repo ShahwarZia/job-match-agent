@@ -6,7 +6,13 @@ from job_match_agent.tools.args import (
     JobDetailsArgs,
     SearchJobsArgs,
 )
-from job_match_agent.tools.jobs import MAX_HINT_REFS, MAX_PAGE_SIZE, JobTools
+from job_match_agent.tools.jobs import MAX_PAGE_SIZE, JobTools
+from job_match_agent.tools.notes import (
+    MAX_HINT_REFS,
+    next_steps,
+    repeat_details_note,
+    repeat_search_note,
+)
 from job_match_agent.tools.results import ERROR_PREFIX, first_city, is_error_result
 
 __all__ = [
@@ -20,4 +26,7 @@ __all__ = [
     "SearchJobsArgs",
     "first_city",
     "is_error_result",
+    "next_steps",
+    "repeat_details_note",
+    "repeat_search_note",
 ]

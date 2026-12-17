@@ -20,10 +20,14 @@ from job_match_agent.tools.args import (
     _InvalidArguments,
     _parse,
 )
+from job_match_agent.tools.notes import (
+    next_steps,
+    repeat_details_note,
+    repeat_search_note,
+)
 from job_match_agent.tools.results import _job_board_error, _to_json, first_city
 
 MAX_PAGE_SIZE = 500  # JobsucheClient.search accepts size 1 to 500
-MAX_HINT_REFS = 5  # refs named in a next-steps hint; each costs prompt tokens
 
 
 class JobTools:
@@ -165,10 +169,7 @@ class JobTools:
         key = _search_key(args)
         if key in self._searched:
             self._repeated_calls += 1
-            return (
-                "Note: the results of this search were already returned earlier "
-                f"in this conversation. {self._next_steps()}"
-            )
+            return repeat_search_note(self._next_steps())
         if self._searches >= self._max_searches:
             return (
                 f"Error: search limit reached ({self._max_searches} per run). "
@@ -211,10 +212,7 @@ class JobTools:
             return f"Error: unknown ref {ref!r}. Valid refs: {', '.join(self._seen)}."
         if ref in self._details:
             self._repeated_calls += 1
-            return (
-                f"Note: the details of {ref} were already returned earlier "
-                f"in this conversation. {self._next_steps()}"
-            )
+            return repeat_details_note(ref, self._next_steps())
         if self._detail_fetches >= self._max_details:
             return (
                 f"Error: details limit reached ({self._max_details} per run). "
@@ -239,31 +237,14 @@ class JobTools:
         )
 
     def _next_steps(self) -> str:
-        """The calls still possible, for a result that brings no new data.
-
-        A new search is offered only while details can still be fetched: its
-        refs would be useless otherwise.
-        """
-        details_left = self._detail_fetches < self._max_details
-        refs = (
-            [ref for ref in self._seen if ref not in self._requested][:MAX_HINT_REFS]
-            if details_left
-            else []
-        )
-        steps: list[str] = []
-        listed = ""
-        if refs:
-            listed = f"Refs not fetched yet: {', '.join(refs)}. "
-            steps.append("call get_job_details with one of them")
-        if details_left and self._searches < self._max_searches:
-            steps.append("search with other words")
-        if not steps:
-            return (
-                "Nothing more can be fetched in this run, so reply without a tool call."
-            )
-        return (
-            f"{listed}Next: {', '.join(steps)}, "
-            "or reply without a tool call if you have enough."
+        """The calls still possible in this run: see ``next_steps``."""
+        return next_steps(
+            seen=self._seen,
+            requested=self._requested,
+            detail_fetches=self._detail_fetches,
+            max_details=self._max_details,
+            searches=self._searches,
+            max_searches=self._max_searches,
         )
 
 

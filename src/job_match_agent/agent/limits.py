@@ -23,3 +23,8 @@ class AgentLimits(_Frozen):
 
 
 DEFAULT_LIMITS = AgentLimits()
+
+
+def report_reserve_reached(limits: AgentLimits, elapsed_s: float) -> bool:
+    """True once only the report reserve is left of the time budget."""
+    return elapsed_s >= limits.time_budget_s - limits.report_reserve_s
