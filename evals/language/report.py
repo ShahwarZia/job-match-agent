@@ -52,16 +52,21 @@ def count_set(name: str, labels: LabelFile) -> SetCounts:
     )
 
 
-def results_md(today: date, sets: Sequence[SetCounts]) -> str:
-    """The results file: one table row per set, with a final newline."""
+def results_md(
+    today: date, sets: Sequence[SetCounts], missing: Sequence[str] = ()
+) -> str:
+    """The results file: one table row per set, with a final newline. A set
+    in ``missing`` has no file yet: its row is empty, with a note."""
     columns = ("set", "sentences", "labels", *OUTCOMES)
     rows = [
         "| " + " | ".join(columns) + " |",
         "|---" + "|---:" * (len(columns) - 1) + "|",
         *(_row(counts) for counts in sets),
+        *(f"| {name} |" + " – |" * (len(columns) - 1) for name in missing),
     ]
     table = "\n".join(rows) + "\n"
-    return "\n".join((_INTRO.format(today=today.isoformat()), table, _NOTES))
+    notes = [f"{name}: not collected yet, so it has no numbers.\n" for name in missing]
+    return "\n".join((_INTRO.format(today=today.isoformat()), table, *notes, _NOTES))
 
 
 def _row(counts: SetCounts) -> str:

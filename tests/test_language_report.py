@@ -64,6 +64,15 @@ def test_results_have_one_row_per_set() -> None:
     assert text.endswith("another level\n")
 
 
+def test_a_set_without_a_file_has_an_empty_row() -> None:
+    text = results_md(TODAY, [count_set("dev", LABELS)], missing=["holdout"])
+    assert (
+        "| dev | 3 | 4 | 1 | 1 | 1 | 1 |\n| holdout | – | – | – | – | – | – |\n"
+    ) in text
+    assert "\nholdout: not collected yet, so it has no numbers.\n" in text
+    assert text.endswith("another level\n")
+
+
 def test_results_never_contain_a_sentence() -> None:
     text = results_md(TODAY, [count_set("holdout", LABELS)])
     for entry in LABELS.sentences:
