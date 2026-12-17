@@ -41,6 +41,8 @@ WORDINGS: tuple[tuple[Level, tuple[str, ...]], ...] = (
         (
             rf"sehr\s+gut{_ENDINGS}",
             f"flie(?:ß|ss)end{_ENDINGS}",
+            f"hervorragend{_ENDINGS}",
+            f"ausgezeichnet{_ENDINGS}",
             r"very\s+good",
             "fluent(?:ly)?",
             "fluency",
@@ -61,20 +63,18 @@ WORDINGS: tuple[tuple[Level, tuple[str, ...]], ...] = (
 _LETTER = r"[^\W\d_]"
 _LETTER_OR_DIGIT = r"[^\W_]"
 
+# The two patterns as text, so the ad tokenizer reads levels the same way.
 # "C1-Niveau", "B2+", "B2/C1", "(C1)"; not "C1E", a driving-licence class.
-_CODE = re.compile(
-    rf"(?<!{_LETTER_OR_DIGIT})[ABC][12](?!{_LETTER_OR_DIGIT})", re.IGNORECASE
-)
+CODE = rf"(?<!{_LETTER_OR_DIGIT})[ABC][12](?!{_LETTER_OR_DIGIT})"
 # One named group per level. A match starts at the first word of a wording,
 # so "sehr gute" is found as C1 before its "gute" could be found as B2, and
 # "business fluent" as C2 before "fluent".
-_WORDING = re.compile(
-    "|".join(
-        f"(?P<{level}>(?<!{_LETTER})(?:{'|'.join(forms)})(?!{_LETTER}))"
-        for level, forms in WORDINGS
-    ),
-    re.IGNORECASE,
+WORDING = "|".join(
+    f"(?P<{level}>(?<!{_LETTER})(?:{'|'.join(forms)})(?!{_LETTER}))"
+    for level, forms in WORDINGS
 )
+_CODE = re.compile(CODE, re.IGNORECASE)
+_WORDING = re.compile(WORDING, re.IGNORECASE)
 _BY_NAME: dict[str | None, Level] = {level: level for level in LEVELS}
 
 
