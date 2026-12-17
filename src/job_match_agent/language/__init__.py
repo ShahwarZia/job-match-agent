@@ -1,5 +1,14 @@
 """Language requirements in job ads, compared with the profile in code."""
 
+from job_match_agent.language.ad import (
+    MAX_AFTER,
+    MAX_BRACKET,
+    MAX_MODES,
+    MAX_SENTENCE_CHARS,
+    Requirement,
+    ad_requirements,
+    sentence_requirements,
+)
 from job_match_agent.language.dataset import (
     MIN_PHONE_DIGITS,
     Ad,
@@ -20,7 +29,9 @@ from job_match_agent.language.dataset import (
     sentence_id,
 )
 from job_match_agent.language.levels import (
+    CODE,
     LEVELS,
+    WORDING,
     WORDINGS,
     Level,
     codes_in,
@@ -28,6 +39,15 @@ from job_match_agent.language.levels import (
     lowest,
     rank,
     wordings_in,
+)
+from job_match_agent.language.mentions import (
+    MAX_MEMBERS,
+    MAX_RANGE,
+    Group,
+    Mention,
+    find_groups,
+    is_range,
+    levels_from,
 )
 from job_match_agent.language.names import (
     LANGUAGES,
@@ -37,16 +57,27 @@ from job_match_agent.language.names import (
     language_from_name,
 )
 from job_match_agent.language.sentences import ABBREVIATIONS, split_sentences
+from job_match_agent.language.tokens import Kind, Token, normalize, tokenize
 
 __all__ = [
     "ABBREVIATIONS",
+    "CODE",
     "LANGUAGES",
     "LEVELS",
+    "MAX_AFTER",
+    "MAX_BRACKET",
+    "MAX_MEMBERS",
+    "MAX_MODES",
+    "MAX_RANGE",
+    "MAX_SENTENCE_CHARS",
     "MIN_PHONE_DIGITS",
+    "WORDING",
     "WORDINGS",
     "Ad",
     "Collection",
     "DatasetError",
+    "Group",
+    "Kind",
     "Label",
     "LabelFile",
     "LabelLevel",
@@ -54,21 +85,31 @@ __all__ = [
     "LanguageForms",
     "LanguageName",
     "Level",
+    "Mention",
     "PendingLabel",
     "PendingSentence",
+    "Requirement",
+    "Token",
+    "ad_requirements",
     "broad_languages",
     "codes_in",
     "collect",
     "collection_json",
     "describe",
+    "find_groups",
     "has_personal_data",
     "is_holdout",
+    "is_range",
     "language_from_name",
     "level_from_text",
+    "levels_from",
     "load_labels",
     "lowest",
+    "normalize",
     "rank",
     "sentence_id",
+    "sentence_requirements",
     "split_sentences",
+    "tokenize",
     "wordings_in",
 ]
