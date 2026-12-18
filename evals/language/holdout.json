@@ -1,0 +1,370 @@
+{
+  "collected": "2026-12-18",
+  "queries": [
+    "Softwareentwickler",
+    "Python",
+    "Java",
+    "DevOps",
+    "Data Scientist",
+    "IT-Support",
+    "Software Engineer",
+    "Pflegefachkraft",
+    "Kundenservice",
+    "Kaufmann Büromanagement"
+  ],
+  "sentences": [
+    {
+      "id": "9375626d599a",
+      "ref": "11949-17450677-S",
+      "sentence": "Für ein langfristig angelegtes Projekt bei einer großen deutschen Bundesbehörde suchen wir einen Fullstack Software Engineer zur Weiterentwicklung einer bestehenden cloud- und containerbasierten Softwarelösung.",
+      "labels": []
+    },
+    {
+      "id": "05353a0ffd20",
+      "ref": "11949-17450677-S",
+      "sentence": "Sehr gute Deutschkenntnisse auf C1-Niveau",
+      "labels": [
+        {
+          "language": "German",
+          "level": "C1",
+          "optional": false
+        }
+      ]
+    },
+    {
+      "id": "534a3faaa642",
+      "ref": "11949-17450466-S",
+      "sentence": "Fluent English; German is a plus",
+      "labels": [
+        {
+          "language": "English",
+          "level": "C1",
+          "optional": false
+        },
+        {
+          "language": "German",
+          "level": "unclear",
+          "optional": true
+        }
+      ]
+    },
+    {
+      "id": "d8072d35a705",
+      "ref": "16481-1977668-S",
+      "sentence": "verhandlungssichere Deutschkenntnisse, gute Englischkenntnisse erwünscht",
+      "labels": [
+        {
+          "language": "German",
+          "level": "C2",
+          "optional": false
+        },
+        {
+          "language": "English",
+          "level": "B2",
+          "optional": true
+        }
+      ]
+    },
+    {
+      "id": "bb739f105b75",
+      "ref": "13644-312271-S",
+      "sentence": "Kommunikation: Hervorragende Kommunikationsfähigkeiten in Deutsch und Englisch, sowohl schriftlich als auch mündlich.",
+      "labels": [
+        {
+          "language": "German",
+          "level": "C1",
+          "optional": false
+        },
+        {
+          "language": "English",
+          "level": "C1",
+          "optional": false
+        }
+      ]
+    },
+    {
+      "id": "0735217b5ce4",
+      "ref": "10001-1004149172-S",
+      "sentence": "Deutsch auf mindestens C1-Niveau, da wir ausschließlich auf Deutsch unterrichten",
+      "labels": [
+        {
+          "language": "German",
+          "level": "C1",
+          "optional": false
+        }
+      ]
+    },
+    {
+      "id": "ffbc2a6fea46",
+      "ref": "12265-531427_JB5314037-S",
+      "sentence": "Sehr gute Englischkenntnisse werden vorausgesetzt und gute Deutschkenntnisse sind wünschenswert.",
+      "labels": [
+        {
+          "language": "English",
+          "level": "C1",
+          "optional": false
+        },
+        {
+          "language": "German",
+          "level": "B2",
+          "optional": true
+        }
+      ]
+    },
+    {
+      "id": "6da052ff48b8",
+      "ref": "10001-1004075604-S",
+      "sentence": "Du verfügst über sehr gute Englischkenntnisse und hast die Motivation, deine Deutschkenntnisse auf ein",
+      "labels": [
+        {
+          "language": "English",
+          "level": "C1",
+          "optional": false
+        }
+      ]
+    },
+    {
+      "id": "ecc85f4c37b1",
+      "ref": "14751-417A27388-S",
+      "sentence": "Gute Deutschkenntnisse/ Englischkenntnisse in Wort und Schrift",
+      "labels": [
+        {
+          "language": "German",
+          "level": "B2",
+          "optional": false
+        },
+        {
+          "language": "English",
+          "level": "B2",
+          "optional": false
+        }
+      ]
+    },
+    {
+      "id": "0198c55e58d8",
+      "ref": "12727-UL1384440-S",
+      "sentence": "sehr gute Deutsch- oder Englischkenntnisse",
+      "labels": [
+        {
+          "language": "German",
+          "level": "C1",
+          "optional": false
+        },
+        {
+          "language": "English",
+          "level": "C1",
+          "optional": false
+        }
+      ]
+    },
+    {
+      "id": "353ce4563ce0",
+      "ref": "10001-1004119939-S",
+      "sentence": "Remark: The following position requires fluent German language skills (min. level C2), both written and spoken.",
+      "labels": [
+        {
+          "language": "German",
+          "level": "C2",
+          "optional": false
+        }
+      ]
+    },
+    {
+      "id": "335e01b20386",
+      "ref": "10001-1004119939-S",
+      "sentence": "Sie möchten aktiv an der Digitalisierung deutscher Behörden mitwirken und suchen eine Position, die Ihnen Remote-Arbeit ermöglicht, aber auch spannende Projekteinsätze vor Ort bietet?",
+      "labels": []
+    },
+    {
+      "id": "004716ed2a8b",
+      "ref": "10001-1004119939-S",
+      "sentence": "Deutsch in Wort und Schrift mind. auf C2-Niveau",
+      "labels": [
+        {
+          "language": "German",
+          "level": "C2",
+          "optional": false
+        }
+      ]
+    },
+    {
+      "id": "54b1decd43ef",
+      "ref": "10001-1003628665-S",
+      "sentence": "Sprachkenntnisse: Du verfügst über sehr gute Deutsch- (mind. C1) sowie gute Englischkenntnisse (B2) in Wort und Schrift.",
+      "labels": [
+        {
+          "language": "German",
+          "level": "C1",
+          "optional": false
+        },
+        {
+          "language": "English",
+          "level": "B2",
+          "optional": false
+        }
+      ]
+    },
+    {
+      "id": "3d20b82223b3",
+      "ref": "13884-352835-S",
+      "sentence": "Sehr gute Deutschkenntnisse in Wort und Schrift (Niveau C1)",
+      "labels": [
+        {
+          "language": "German",
+          "level": "C1",
+          "optional": false
+        }
+      ]
+    },
+    {
+      "id": "038038876b60",
+      "ref": "12288-5022162863-S",
+      "sentence": "Verhandlungssichere Deutsch- und Englischkenntnisse Kenntnisse in Netzwerktechnik, Feldbussystemen und verteilten Systemen sind von Vorteil",
+      "labels": [
+        {
+          "language": "German",
+          "level": "C2",
+          "optional": false
+        },
+        {
+          "language": "English",
+          "level": "C2",
+          "optional": false
+        }
+      ]
+    },
+    {
+      "id": "da5c372e137d",
+      "ref": "12288-5021979573-S",
+      "sentence": "&On-Premise-Plattformen Verhandlungssichere Deutschkenntnisse,",
+      "labels": [
+        {
+          "language": "German",
+          "level": "C2",
+          "optional": false
+        }
+      ]
+    },
+    {
+      "id": "10fb5cf4388d",
+      "ref": "12288-5021869525-S",
+      "sentence": "Sprachkenntnisse: Du verfügst über gute Deutsch- oder Englischkenntnisse in Wort und Schrift.",
+      "labels": [
+        {
+          "language": "German",
+          "level": "B2",
+          "optional": false
+        },
+        {
+          "language": "English",
+          "level": "B2",
+          "optional": false
+        }
+      ]
+    },
+    {
+      "id": "ce775bb43d9e",
+      "ref": "11949-17415677-S",
+      "sentence": "Gute Deutsch- und Englischkenntnisse in Wort und Schrift (mindestens B2-Niveau in Deutsch)",
+      "labels": [
+        {
+          "language": "German",
+          "level": "B2",
+          "optional": false
+        },
+        {
+          "language": "English",
+          "level": "B2",
+          "optional": false
+        }
+      ]
+    },
+    {
+      "id": "7eb7f420b3d9",
+      "ref": "11949-17392383-S",
+      "sentence": "Very good English language skills; German is considered a plus",
+      "labels": [
+        {
+          "language": "English",
+          "level": "C1",
+          "optional": false
+        },
+        {
+          "language": "German",
+          "level": "unclear",
+          "optional": true
+        }
+      ]
+    },
+    {
+      "id": "f8dc17ed0fcf",
+      "ref": "13644-315055-S",
+      "sentence": "Sehr gute Englischkenntnisse in Kommunikation und Ausdruck",
+      "labels": [
+        {
+          "language": "English",
+          "level": "C1",
+          "optional": false
+        }
+      ]
+    },
+    {
+      "id": "0d860c3fc04b",
+      "ref": "12160-13898397-S",
+      "sentence": "Sprachkenntnisse: Du beherrschst Deutsch auf Niveau C2.",
+      "labels": [
+        {
+          "language": "German",
+          "level": "C2",
+          "optional": false
+        }
+      ]
+    },
+    {
+      "id": "913acb65130d",
+      "ref": "12160-13898397-S",
+      "sentence": "Deine Englischkenntnisse auf Niveau B2 ermöglichen es Dir, technische Dokumentationen zu verstehen und technische Fragen zu klären.",
+      "labels": [
+        {
+          "language": "English",
+          "level": "B2",
+          "optional": false
+        }
+      ]
+    },
+    {
+      "id": "399eca3457d5",
+      "ref": "17311-44470334-928-S",
+      "sentence": "Du hast sehr gute Deutschkenntisse (mind. C1) und sehr gute Englischkenntnisse.",
+      "labels": [
+        {
+          "language": "German",
+          "level": "C1",
+          "optional": false
+        },
+        {
+          "language": "English",
+          "level": "C1",
+          "optional": false
+        }
+      ]
+    },
+    {
+      "id": "4c39810bf685",
+      "ref": "13644-264362-S",
+      "sentence": "Sehr gute Deutsch- und gute Englischkenntnisse in Wort und Schrift",
+      "labels": [
+        {
+          "language": "German",
+          "level": "C1",
+          "optional": false
+        },
+        {
+          "language": "English",
+          "level": "B2",
+          "optional": false
+        }
+      ]
+    }
+  ]
+}
