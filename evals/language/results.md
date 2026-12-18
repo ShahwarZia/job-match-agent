@@ -7,9 +7,7 @@ How well the parser reads the language requirements in real sentences from BA jo
 | set | sentences | labels | correct | unclear | missed | wrong |
 |---|---:|---:|---:|---:|---:|---:|
 | dev | 74 | 104 | 102 | 2 | 1 | 0 |
-| holdout | – | – | – | – | – | – |
-
-holdout: not collected yet, so it has no numbers.
+| holdout | 25 | 36 | 27 | 5 | 3 | 2 |
 
 The parser was built on dev, so its dev numbers are fitted. No holdout sentence was used to build it, so the holdout numbers are the honest ones.
 
