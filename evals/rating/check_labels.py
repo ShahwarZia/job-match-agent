@@ -26,7 +26,8 @@ def main() -> int:
         labels = load_labels(LABELS_PATH)
         check_same_ads(load_ads(ADS_PATH), labels)
     except DatasetError as exc:
-        print(f"check_labels: error: {exc}", file=sys.stderr)
+        first, *rest = exc.lines()
+        print(f"check_labels: error: {first}", *rest, sep="\n", file=sys.stderr)
         return 1
     print(describe(labels))
     return 0

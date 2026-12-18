@@ -17,8 +17,6 @@
 import time
 from collections.abc import Callable, Sequence
 
-from jobsuche_client import JobSummary
-
 from job_match_agent.agent.limits import AgentLimits
 from job_match_agent.agent.loop import gather
 from job_match_agent.board import JobBoard
@@ -39,7 +37,12 @@ from job_match_agent.pipeline.events import (
     RatingStopEvent,
     UnratedJob,
 )
-from job_match_agent.pipeline.fetch import fetch_ads, found_refs, pick_refs
+from job_match_agent.pipeline.fetch import (
+    fetch_ads,
+    found_refs,
+    pick_refs,
+    ref_places,
+)
 from job_match_agent.pipeline.filters import (
     NO_FILTERS,
     MatchFilters,
@@ -57,12 +60,10 @@ from job_match_agent.pipeline.rate import (
     rating_schema,
     rating_system_prompt,
 )
-from job_match_agent.pipeline.search import profile_searches, run_searches
+from job_match_agent.pipeline.search import Searched, profile_searches, run_searches
 from job_match_agent.profile.model import Profile
-from job_match_agent.tools.results import first_city
+from job_match_agent.tools.results import job_city
 from job_match_agent.tools.search import SearchTools
-
-_Results = tuple[tuple[JobSummary, ...], ...]
 
 
 def _ignore(event: MatchEvent) -> None:
@@ -105,19 +106,20 @@ async def run_match(
             budget=budget,
             emit=emit,
         )
-        results, search_calls, search_errors = (
-            searched.results,
-            searched.calls,
-            searched.errors,
-        )
     else:
-        results, search_calls, search_errors = await _request_searches(
+        searched = await _request_searches(
             model, board, profile, request, limits, budget, emit
         )
+    results, search_calls, search_errors = (
+        searched.results,
+        searched.calls,
+        searched.errors,
+    )
 
-    # 2. Fetch every ad found.
+    # 2. Fetch every ad found, each with the place it was searched in.
     refs = pick_refs(results, limits.max_ads)
-    fetched = await fetch_ads(board, refs, budget=budget)
+    places = ref_places(results, searched.places)
+    fetched = await fetch_ads(board, refs, budget=budget, places=places)
     emit(
         FetchEvent(
             elapsed_s=budget.elapsed(),
@@ -125,6 +127,7 @@ async def run_match(
             picked=len(refs),
             read=len(fetched.ads),
             failed=fetched.failed,
+            gone=fetched.gone,
             not_read=len(fetched.not_read),
         )
     )
@@ -182,10 +185,11 @@ async def run_match(
     counts = Counts(
         mode=mode,
         ba_calls=search_calls + len(refs) - len(fetched.not_read),
-        ba_errors=search_errors + len(fetched.failed),
+        ba_errors=search_errors + len(fetched.failed) - len(fetched.gone),
         found=found_refs(results),
         read=len(fetched.ads),
         failed=len(fetched.failed),
+        gone=len(fetched.gone),
         not_read=len(fetched.not_read),
         hidden_language=len(hidden),
         to_rate=len(chosen),
@@ -214,8 +218,8 @@ async def _request_searches(
     limits: MatchLimits,
     budget: Budget,
     emit: Callable[[MatchEvent], None],
-) -> tuple[_Results, int, int]:
-    """The agent's searches: their jobs, BA calls and BA errors."""
+) -> Searched:
+    """The agent's searches: their jobs and places, BA calls and BA errors."""
     tools = SearchTools(
         board,
         max_searches=limits.gather_searches,
@@ -231,7 +235,12 @@ async def _request_searches(
         budget=budget,
         on_event=emit,
     )
-    return tools.results, tools.job_board_calls, tools.job_board_errors
+    return Searched(
+        results=tools.results,
+        places=tools.places,
+        calls=tools.job_board_calls,
+        errors=tools.job_board_errors,
+    )
 
 
 async def _rate(
@@ -296,7 +305,7 @@ def _unrated(item: Prescored, languages: tuple[LanguageCheck, ...]) -> UnratedJo
         ref=item.ad.ref,
         title=details.title,
         employer=details.employer,
-        city=first_city(details),
+        city=job_city(details, item.ad.place),
         link=ba_link(item.ad.ref),
         external_url=details.external_url,
         prescore=item.prescore,

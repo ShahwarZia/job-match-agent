@@ -21,6 +21,7 @@ from job_match_agent.pipeline.fetch import (
     fetch_ads,
     found_refs,
     pick_refs,
+    ref_places,
 )
 from job_match_agent.pipeline.filters import (
     NO_FILTERS,
@@ -130,6 +131,7 @@ __all__ = [
     "rating_prompt",
     "rating_schema",
     "rating_system_prompt",
+    "ref_places",
     "run_match",
     "run_searches",
     "top",

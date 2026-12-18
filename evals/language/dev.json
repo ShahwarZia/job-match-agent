@@ -851,6 +851,200 @@
           "optional": false
         }
       ]
+    },
+    {
+      "id": "d5831332ba38",
+      "ref": "10001-1004161311-S",
+      "sentence": "Du bist offen für neue Technologien und verfügst über sichere Deutschkenntnisse in Wort und Schrift auf C1-Niveau",
+      "labels": [
+        {
+          "language": "German",
+          "level": "C1",
+          "optional": false
+        }
+      ]
+    },
+    {
+      "id": "e010cd5bad2e",
+      "ref": "11858-SDE-138444-STA-S",
+      "sentence": "Sichere mündliche und schriftliche Ausdrucksweise in der deutschen Sprache (mindestens GER-Level C1)",
+      "labels": [
+        {
+          "language": "German",
+          "level": "C1",
+          "optional": false
+        }
+      ]
+    },
+    {
+      "id": "01398a526a8b",
+      "ref": "12265-533248_JB5321462-S",
+      "sentence": "Sehr gute Deutsch- und Englischkenntnisse in Wort und Schrift",
+      "labels": [
+        {
+          "language": "German",
+          "level": "C1",
+          "optional": false
+        },
+        {
+          "language": "English",
+          "level": "C1",
+          "optional": false
+        }
+      ]
+    },
+    {
+      "id": "f66f4cea5168",
+      "ref": "12265-502096_JB5314283-S",
+      "sentence": "Sehr gute Deutsch- und Englischkenntnisse",
+      "labels": [
+        {
+          "language": "German",
+          "level": "C1",
+          "optional": false
+        },
+        {
+          "language": "English",
+          "level": "C1",
+          "optional": false
+        }
+      ]
+    },
+    {
+      "id": "d27e7bd10d33",
+      "ref": "10001-1004064225-S",
+      "sentence": "Du verfügst über sehr gute Deutschkenntnisse (mindestens C1) und kannst komplexe fachliche Zusammenhänge verstehen, erklären und adressatengerecht vermitteln.",
+      "labels": [
+        {
+          "language": "German",
+          "level": "C1",
+          "optional": false
+        }
+      ]
+    },
+    {
+      "id": "554f3d450a72",
+      "ref": "14751-351A848-S",
+      "sentence": "Sehr gute Englischkenntnisse in Wort und Schrift",
+      "labels": [
+        {
+          "language": "English",
+          "level": "C1",
+          "optional": false
+        }
+      ]
+    },
+    {
+      "id": "b295af7f2f8e",
+      "ref": "12634-BB-648340-7878-8194-S",
+      "sentence": "Sehr gute Deutschkenntnisse sowie eine analytische, strukturierte und lösungsorientierte Arbeitsweise",
+      "labels": [
+        {
+          "language": "German",
+          "level": "C1",
+          "optional": false
+        }
+      ]
+    },
+    {
+      "id": "6842b4700b0e",
+      "ref": "12288-5022257009-S",
+      "sentence": "Verhandlungssichere Deutschkenntnisse Von Vorteil, aber kein Muss:",
+      "labels": [
+        {
+          "language": "German",
+          "level": "C2",
+          "optional": false
+        }
+      ]
+    },
+    {
+      "id": "9db9424265c2",
+      "ref": "11949-17354873-S",
+      "sentence": "Hohe Kommunikations- und Teamfähigkeit; selbstständig, lösungsorientiert; einwandfreies Englisch, Deutsch von Vorteil",
+      "labels": [
+        {
+          "language": "English",
+          "level": "C1",
+          "optional": false
+        },
+        {
+          "language": "German",
+          "level": "unclear",
+          "optional": true
+        }
+      ]
+    },
+    {
+      "id": "504e4fffc9bd",
+      "ref": "11949-17422486-S",
+      "sentence": "Der Tätigkeit entsprechend gute Deutschkenntnisse & HR-Erfahrung erforderlich",
+      "labels": [
+        {
+          "language": "German",
+          "level": "B2",
+          "optional": false
+        }
+      ]
+    },
+    {
+      "id": "3128fe74815b",
+      "ref": "12016-10005958824-S",
+      "sentence": "Sichere Beherrschung der deutschen Rechtschreibung und Grammatik",
+      "labels": [
+        {
+          "language": "German",
+          "level": "unclear",
+          "optional": false
+        }
+      ]
+    },
+    {
+      "id": "e6194eeb6ebf",
+      "ref": "10001-1003227427-S",
+      "sentence": "Du sprichst Go fließender als manche Menschen Deutsch?",
+      "labels": []
+    },
+    {
+      "id": "efdfa85d23c9",
+      "ref": "12288-5022772333-S",
+      "sentence": "Deutschkenntnisse und gute Englischkenntnisse Perspektiven Attraktives",
+      "labels": [
+        {
+          "language": "German",
+          "level": "unclear",
+          "optional": false
+        },
+        {
+          "language": "English",
+          "level": "B2",
+          "optional": false
+        }
+      ]
+    },
+    {
+      "id": "48c26367ed8e",
+      "ref": "12288-5022776580-S",
+      "sentence": "oder Microsoft Dynamics, von Vorteil Gute Deutschkenntnisse,",
+      "labels": [
+        {
+          "language": "German",
+          "level": "B2",
+          "optional": false
+        }
+      ]
+    },
+    {
+      "id": "b19e4b9c3869",
+      "ref": "12288-5022776580-S",
+      "sentence": "Englischkenntnisse wünschenswert Ihre Vorteile",
+      "labels": [
+        {
+          "language": "English",
+          "level": "unclear",
+          "optional": true
+        }
+      ]
     }
   ]
 }

@@ -143,6 +143,7 @@ async def test_profile_mode_runs_every_step_in_code_but_the_ratings() -> None:
         "found": 4,
         "read": 4,
         "failed": 0,
+        "gone": 0,
         "not_read": 0,
         "hidden_language": 0,
         "to_rate": 3,
@@ -172,7 +173,7 @@ async def test_profile_mode_runs_every_step_in_code_but_the_ratings() -> None:
         error=False,
     )
     assert events[2] == FetchEvent(
-        elapsed_s=6.0, found=4, picked=4, read=4, failed=(), not_read=0
+        elapsed_s=6.0, found=4, picked=4, read=4, failed=(), gone=(), not_read=0
     )
     assert events[3] == PrescoreEvent(
         elapsed_s=6.0, ads=4, with_hits=2, best=3, skills=15

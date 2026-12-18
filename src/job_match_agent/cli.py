@@ -39,6 +39,7 @@ from job_match_agent.output import (
     format_event,
     format_extraction,
     format_json,
+    format_profile,
     format_result,
 )
 from job_match_agent.pipeline.events import MatchEvent
@@ -241,7 +242,7 @@ def _profile_command(args: ProfileArgs) -> int:
         f"profile saved to {args.out}; review and edit it, then run job-match match",
         file=sys.stderr,
     )
-    print(extraction.profile.model_dump_json(indent=2))
+    print(format_profile(extraction.profile))
     return EXIT_OK
 
 

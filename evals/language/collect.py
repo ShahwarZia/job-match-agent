@@ -2,14 +2,23 @@
 
     uv run python -m evals.language.collect [--queries Q ...]
         [--ads 40] [--per-query N] [--search-size 25] [--out-dir DIR]
+    uv run python -m evals.language.collect --holdout-only [--sentences 25]
+        [--queries Q ...] [--ads 80] [--per-query N] [--search-size 25]
+        [--out-dir DIR]
 
 Searches the BA job board Germany-wide, one search per query, and fetches
 details until each query has its share of ads with a description, at most
-one BA request per second. ``collect`` in ``evals/language/dataset.py`` does
+one BA request per second. ``collect`` in ``evals/language/collection.py`` does
 the rest: sentences the broad match finds, without email or web addresses,
 phone numbers or repeats, split into dev.json and holdout.json by a stable
 hash of the employer. Refuses to overwrite either file. Needs the BA, so the
 user runs it, not Claude.
+
+--holdout-only writes holdout.json alone, next to an existing dev.json. It
+looks up the employer of every dev ref at the BA first (an ad the BA no
+longer has leaves its employer unknown; the count is printed), then reads
+ads that are not dev refs, skips ads of dev's employers, and keeps sentences
+that are not in dev, until --sentences are kept or --ads ads were read.
 
 Labeling rules, for both files:
 
@@ -38,8 +47,9 @@ Labeling rules, for both files:
   Chinese; any other fails loading, so tell Claude to add it.
 - Check each file afterwards: uv run python -m evals.language.check_labels FILE
 
-Exit codes: 0 written; 1 no ad with a description was found; 2 arguments,
-or a file exists already.
+Exit codes: 0 written; 1 no ad with a description was found, no new
+sentence was kept, or dev.json cannot be loaded; 2 arguments, or a file
+exists already.
 """
 
 import argparse
@@ -52,7 +62,18 @@ from pathlib import Path
 
 from jobsuche_client import JobsucheClient, JobsucheError
 
-from evals.language.dataset import Ad, collect, collection_json
+from evals.files import DatasetError
+from evals.language.collection import (
+    Ad,
+    EmployerLookup,
+    HoldoutCollector,
+    HoldoutRun,
+    collect,
+    collect_holdout,
+    collection_json,
+    lookup_employers,
+)
+from evals.language.labels import LabelFile, load_labels
 from evals.pace import PacedBoard
 
 DEFAULT_QUERIES = (
@@ -69,6 +90,8 @@ DEFAULT_QUERIES = (
 )
 DEFAULT_OUT_DIR = Path("evals/language")
 BA_TIMEOUT_S = 15.0
+HOLDOUT_SENTENCES = 25
+HOLDOUT_ADS = 80  # most ads read for a new holdout
 
 
 async def fetch_ads(
@@ -115,8 +138,23 @@ def main(argv: Sequence[str] | None = None) -> int:
         prog="collect",
         description="Collect ad sentences that name a language, for labeling.",
     )
+    parser.add_argument(
+        "--holdout-only",
+        action="store_true",
+        help="write a new holdout.json next to dev.json, from ads new to dev",
+    )
+    parser.add_argument(
+        "--sentences",
+        type=int,
+        default=HOLDOUT_SENTENCES,
+        help=f"with --holdout-only: sentences to keep (default {HOLDOUT_SENTENCES})",
+    )
     parser.add_argument("--queries", nargs="+", default=list(DEFAULT_QUERIES))
-    parser.add_argument("--ads", type=int, default=40, help="ads in all (default 40)")
+    parser.add_argument(
+        "--ads",
+        type=int,
+        help=f"ads in all (default 40; with --holdout-only, at most {HOLDOUT_ADS})",
+    )
     parser.add_argument(
         "--per-query", type=int, help="ads per query (default: ads / queries)"
     )
@@ -128,22 +166,38 @@ def main(argv: Sequence[str] | None = None) -> int:
     queries: list[str] = [query for query in args.queries if query.strip()]
     if not queries:
         parser.error("--queries needs at least one query")
-    if args.ads < 1:
+    ads_wanted: int = args.ads or (HOLDOUT_ADS if args.holdout_only else 40)
+    if ads_wanted < 1:
         parser.error("--ads must be at least 1")
     per_query: int = (
-        math.ceil(args.ads / len(queries)) if args.per_query is None else args.per_query
+        math.ceil(ads_wanted / len(queries))
+        if args.per_query is None
+        else args.per_query
     )
     if per_query < 1:
         parser.error("--per-query must be at least 1")
     if not 1 <= args.search_size <= 100:
         parser.error("--search-size must be between 1 and 100")
+    if args.sentences < 1:
+        parser.error("--sentences must be at least 1")
+    if args.holdout_only:
+        return _holdout_only(
+            args.out_dir,
+            queries,
+            args.sentences,
+            ads_wanted,
+            per_query,
+            args.search_size,
+        )
     paths = (args.out_dir / "dev.json", args.out_dir / "holdout.json")
     for path in paths:
         if path.exists():
             print(f"collect: error: {path} exists already", file=sys.stderr)
             return 2
 
-    ads, failed = asyncio.run(fetch_ads(queries, args.ads, per_query, args.search_size))
+    ads, failed = asyncio.run(
+        fetch_ads(queries, ads_wanted, per_query, args.search_size)
+    )
     if not ads:
         print(
             f"collect: error: no ad with a description ({failed} BA calls failed)",
@@ -168,6 +222,74 @@ def main(argv: Sequence[str] | None = None) -> int:
         file=sys.stderr,
     )
     return 0
+
+
+def _holdout_only(
+    out_dir: Path,
+    queries: Sequence[str],
+    sentences: int,
+    max_ads: int,
+    per_query: int,
+    search_size: int,
+) -> int:
+    path = out_dir / "holdout.json"
+    if path.exists():
+        print(f"collect: error: {path} exists already", file=sys.stderr)
+        return 2
+    try:
+        dev = load_labels(out_dir / "dev.json")
+    except DatasetError as exc:
+        print(f"collect: error: {exc}", file=sys.stderr)
+        return 1
+    collector, lookup, run = asyncio.run(
+        _collect_holdout(dev, queries, sentences, max_ads, per_query, search_size)
+    )
+    print(
+        f"dev: {lookup.refs} refs looked up, {len(lookup.employers)} employers; "
+        f"{lookup.gone} ads no longer exist and {lookup.failed} failed, "
+        "so their employers are unknown",
+        file=sys.stderr,
+    )
+    print(
+        f"{run.read} ads read ({run.failed} BA calls failed), "
+        f"{collector.dev_employer} skipped for a dev employer, {collector.ads} used; "
+        f"{collector.matched} sentences name a language; dropped "
+        f"{collector.personal} with personal data, {collector.in_dev} in dev, "
+        f"{collector.repeats} repeats",
+        file=sys.stderr,
+    )
+    if not collector.sentences:
+        print("collect: error: no new sentence was kept", file=sys.stderr)
+        return 1
+    with path.open("x", encoding="utf-8") as file:
+        file.write(collection_json(date.today(), queries, collector.sentences))
+    print(f"{len(collector.sentences)} sentences to {path}", file=sys.stderr)
+    return 0
+
+
+async def _collect_holdout(
+    dev: LabelFile,
+    queries: Sequence[str],
+    sentences: int,
+    max_ads: int,
+    per_query: int,
+    search_size: int,
+) -> tuple[HoldoutCollector, EmployerLookup, HoldoutRun]:
+    async with JobsucheClient(
+        timeout=BA_TIMEOUT_S, max_concurrency=1, backoff_base=1.0
+    ) as client:
+        board = PacedBoard(client)
+        lookup = await lookup_employers(board, (e.ref for e in dev.sentences))
+        collector = HoldoutCollector(dev, lookup.employers, sentences)
+        run = await collect_holdout(
+            board,
+            queries,
+            collector,
+            per_query=per_query,
+            max_ads=max_ads,
+            search_size=search_size,
+        )
+    return collector, lookup, run
 
 
 if __name__ == "__main__":

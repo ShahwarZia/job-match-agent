@@ -3,27 +3,33 @@ from datetime import date
 from pathlib import Path
 
 import pytest
+from fakes import FakeBoard, ad, board_error, search_result
+from jobsuche_client import JobDetails
 from pydantic import JsonValue
 
 from evals.files import DatasetError
-from evals.language.dataset import (
-    OUTCOMES,
+from evals.language.collection import (
     Ad,
+    EmployerLookup,
+    HoldoutCollector,
+    HoldoutRun,
+    collect,
+    collect_holdout,
+    collection_json,
+    has_personal_data,
+    is_holdout,
+    lookup_employers,
+    plain,
+    sentence_id,
+)
+from evals.language.labels import (
     Label,
     LabelFile,
     LabelLevel,
-    Outcome,
-    collect,
-    collection_json,
     describe,
-    has_personal_data,
-    is_holdout,
     load_labels,
-    measure,
-    score,
-    sentence_id,
-    tally,
 )
+from evals.language.scoring import OUTCOMES, Outcome, measure, score, tally
 from job_match_agent.language import LanguageName, Level, Requirement
 
 # Fictional employers, picked by the hash so the test knows each one's file.
@@ -357,3 +363,178 @@ def test_measure_and_tally() -> None:
     ]
     counts = tally(measured)
     assert [counts[outcome] for outcome in OUTCOMES] == [1, 1, 0, 0]
+
+
+# A new holdout, from ads new to dev
+
+
+DEV = LabelFile.model_validate_json(
+    json.dumps(
+        {
+            "collected": "2026-12-18",
+            "queries": ["Python"],
+            "sentences": [
+                {
+                    "id": "a",
+                    "ref": "dev-1",
+                    "sentence": "Sehr gute Deutschkenntnisse",
+                    "labels": [
+                        {"language": "German", "level": "C1", "optional": False}
+                    ],
+                }
+            ],
+        }
+    )
+)
+DEV_EMPLOYERS = frozenset({plain("Dev GmbH")})
+
+
+def _employed(ref: str, employer: str) -> JobDetails:
+    return ad(ref).model_copy(update={"employer": employer})
+
+
+@pytest.mark.anyio
+async def test_lookup_employers_once_per_ref() -> None:
+    board = FakeBoard(
+        ads={
+            "A": _employed("A", "Dev  GmbH"),
+            "B": board_error(404),
+            "C": board_error(503),
+            "D": _employed("D", "Zweite AG"),
+        }
+    )
+    lookup = await lookup_employers(board, ["A", "B", "A", "C", "D"])
+    assert board.fetched == ["A", "B", "C", "D"]
+    assert lookup == EmployerLookup(
+        employers=frozenset({"dev gmbh", "zweite ag"}), refs=4, gone=1, failed=1
+    )
+
+
+def test_the_collector_keeps_only_what_is_new_to_dev() -> None:
+    collector = HoldoutCollector(DEV, DEV_EMPLOYERS, target=3)
+    assert collector.is_dev_ref("dev-1")
+    assert not collector.is_dev_ref("new-1")
+    assert not collector.add(Ad("x", " DEV GMBH ", "Englisch von Vorteil"))
+    assert collector.add(
+        Ad(
+            "new-1",
+            "Neu AG",
+            "Sehr  gute Deutschkenntnisse\n"  # in dev, after plain()
+            "Teamgeist\n"  # names no language
+            "Englisch von Vorteil\n"
+            "Fragen auf Englisch an jobs@beispiel.example.\n"
+            "ENGLISCH VON VORTEIL\n",  # a repeat, after plain()
+        )
+    )
+    assert [entry.sentence for entry in collector.sentences] == ["Englisch von Vorteil"]
+    entry = collector.sentences[0]
+    assert (entry.id, entry.ref) == (sentence_id(entry.sentence), "new-1")
+    assert [label.language for label in entry.labels] == ["English"]
+    assert (
+        collector.ads,
+        collector.dev_employer,
+        collector.matched,
+        collector.personal,
+        collector.in_dev,
+        collector.repeats,
+    ) == (1, 1, 4, 1, 1, 1)
+    assert not collector.done
+
+
+def test_the_collector_stops_at_its_target() -> None:
+    collector = HoldoutCollector(DEV, DEV_EMPLOYERS, target=2)
+    collector.add(
+        Ad("new-1", "Neu AG", "Gute Englischkenntnisse\nPolnisch C1\nDeutsch B2")
+    )
+    assert [entry.sentence for entry in collector.sentences] == [
+        "Gute Englischkenntnisse",
+        "Polnisch C1",
+    ]
+    assert collector.done
+    assert collector.matched == 2
+
+
+def _language_ad(ref: str, sentence: str) -> JobDetails:
+    return _employed(ref, "Neu AG").model_copy(update={"description": sentence})
+
+
+@pytest.mark.anyio
+async def test_collect_holdout_skips_dev_and_counts_failures() -> None:
+    board = FakeBoard(
+        [
+            search_result("dev-1", "N1", "N2", "N3"),
+            board_error(),
+            search_result("N1", "N4"),
+        ],
+        ads={
+            "N1": _language_ad("N1", "Gute Englischkenntnisse"),
+            "N2": board_error(),
+            "N3": _language_ad("N3", "  "),
+            "N4": _language_ad("N4", "Polnisch C1"),
+        },
+    )
+    collector = HoldoutCollector(DEV, DEV_EMPLOYERS, target=5)
+    run = await collect_holdout(
+        board,
+        ["Q1", "Q2", "Q3"],
+        collector,
+        per_query=5,
+        max_ads=10,
+        search_size=25,
+    )
+    assert [call.what for call in board.searched] == ["Q1", "Q2", "Q3"]
+    assert board.fetched == ["N1", "N2", "N3", "N4"]  # never dev-1, N1 once
+    assert run == HoldoutRun(read=3, failed=2)
+    assert [entry.ref for entry in collector.sentences] == ["N1", "N4"]
+
+
+@pytest.mark.anyio
+@pytest.mark.parametrize(
+    ("per_query", "max_ads", "target", "fetched", "searches"),
+    [
+        (1, 10, 5, ["N1", "N3"], 2),  # one used ad per query
+        (5, 1, 5, ["N1"], 1),  # the ads limit
+        (5, 10, 1, ["N1"], 1),  # the target
+    ],
+)
+async def test_collect_holdout_limits(
+    per_query: int, max_ads: int, target: int, fetched: list[str], searches: int
+) -> None:
+    board = FakeBoard(
+        [search_result("N1", "N2"), search_result("N3")],
+        ads={
+            "N1": _language_ad("N1", "Gute Englischkenntnisse"),
+            "N2": _language_ad("N2", "Polnisch C1"),
+            "N3": _language_ad("N3", "Deutsch B2"),
+        },
+    )
+    collector = HoldoutCollector(DEV, DEV_EMPLOYERS, target=target)
+    await collect_holdout(
+        board,
+        ["Q1", "Q2"],
+        collector,
+        per_query=per_query,
+        max_ads=max_ads,
+        search_size=25,
+    )
+    assert board.fetched == fetched
+    assert len(board.searched) == searches
+
+
+@pytest.mark.anyio
+async def test_a_dev_employer_does_not_use_up_a_query() -> None:
+    board = FakeBoard(
+        [search_result("D1", "N1")],
+        ads={
+            "D1": _employed("D1", "Dev GmbH").model_copy(
+                update={"description": "Deutsch B2"}
+            ),
+            "N1": _language_ad("N1", "Gute Englischkenntnisse"),
+        },
+    )
+    collector = HoldoutCollector(DEV, DEV_EMPLOYERS, target=5)
+    await collect_holdout(
+        board, ["Q1"], collector, per_query=1, max_ads=10, search_size=25
+    )
+    assert board.fetched == ["D1", "N1"]
+    assert (collector.dev_employer, collector.ads) == (1, 1)

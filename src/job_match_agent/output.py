@@ -5,7 +5,8 @@ lines, the counts line, the jobs and the JSON. Printing itself stays in
 Text from the BA or the model (titles, employers, cities, sentences,
 reasons, skills, URLs, search words) goes through ``clean`` before it is
 printed, so an ad cannot send escape sequences to the terminal. The JSON
-needs no cleaning: its encoder escapes control characters.
+keeps the original text: its encoder escapes C0, and ``escape_json`` escapes
+DEL, C1 and the bidi controls, which JSON allows raw.
 """
 
 import json
@@ -29,10 +30,12 @@ from job_match_agent.pipeline.events import (
 )
 from job_match_agent.pipeline.rate import RatedJob
 from job_match_agent.profile.extract import Extraction
+from job_match_agent.profile.model import Profile
 
 NO_JOBS = "No jobs found."
 NOTHING_READ = "No job ads could be read, so no job was rated."
 NOTHING_RATED = "No job was rated."
+GONE = "this job ad no longer exists"  # a fetch the BA answered with 404
 ALL_HIDDEN = "Every ad read has a language gap, so no job was rated."
 UNCLEAR_SENTENCE_CHARS = 120  # an unclear requirement's ad sentence
 APPLY_SCHEMES = ("http", "https")  # other external URLs are kept in JSON only
@@ -54,9 +57,24 @@ _UNSAFE = {
 } | dict.fromkeys(map(ord, _BIDI_CONTROLS))
 
 
+# In JSON text these characters can occur only inside strings, so writing
+# them as \uXXXX escapes keeps the JSON valid and its values unchanged.
+_JSON_ESCAPES = {
+    code: f"\\u{code:04x}"
+    for code in (*_UNSAFE, *map(ord, _BIDI_CONTROLS))
+    if code >= 0x7F
+}
+
+
 def clean(text: str) -> str:
     """Text from the BA or the model, safe to print to a terminal."""
     return text.translate(_UNSAFE)
+
+
+def escape_json(text: str) -> str:
+    """JSON text with DEL, C1 and the bidi controls escaped, so printing it
+    is as safe as printing cleaned text."""
+    return text.translate(_JSON_ESCAPES)
 
 
 def format_extraction(extraction: Extraction) -> str:
@@ -70,9 +88,14 @@ def format_extraction(extraction: Extraction) -> str:
     return "\n".join([call, *(clean(entry.line()) for entry in extraction.dropped)])
 
 
+def format_profile(profile: Profile) -> str:
+    """The saved profile as JSON, for stdout."""
+    return escape_json(profile.model_dump_json(indent=2))
+
+
 def format_json(result: MatchResult) -> str:
     """The whole result, for ``--json``."""
-    return result.model_dump_json(indent=2)
+    return escape_json(result.model_dump_json(indent=2))
 
 
 def format_result(result: MatchResult) -> str:
@@ -130,7 +153,8 @@ def _event_line(event: MatchEvent) -> str:
         found = "error" if event.error else f"{event.results} of {event.total}"
         return f"{prefix} search {what} {place}: {found}"
     if isinstance(event, FetchEvent):
-        failed = f", failed: {', '.join(event.failed)}" if event.failed else ""
+        refs = ", ".join(_failed_ref(ref, event.gone) for ref in event.failed)
+        failed = f", failed: {refs}" if event.failed else ""
         not_read = (
             f", {event.not_read} not read (time budget)" if event.not_read else ""
         )
@@ -223,6 +247,10 @@ def format_job(rank: int, item: RatedJob) -> str:
     if apply is not None:
         lines.append(f"{indent}apply: {apply}")
     return "\n".join(lines)
+
+
+def _failed_ref(ref: str, gone: Sequence[str]) -> str:
+    return f"{ref} ({GONE})" if ref in gone else ref
 
 
 def _apply_url(url: str | None) -> str | None:

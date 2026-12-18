@@ -12,6 +12,9 @@ wheels/
 # Coverage data
 .coverage
 
+# Windows download marks, made when files are copied in from Windows
+*:Zone.Identifier
+
 # Private data (real CVs, downloads) and secrets
 data/
 .env

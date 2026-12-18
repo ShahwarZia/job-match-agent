@@ -3,7 +3,7 @@
 from collections import Counter
 from datetime import date
 
-from evals.language.dataset import Label, LabeledSentence, LabelFile
+from evals.language.labels import Label, LabeledSentence, LabelFile
 from evals.language.report import SetCounts, count_set, results_md
 
 TODAY = date(2026, 12, 17)
@@ -61,6 +61,15 @@ def test_results_have_one_row_per_set() -> None:
         "| holdout | 20 | 30 | 28 | 0 | 2 | 0 |\n"
     ) in text
     assert "Measured on 2026-12-17." in text
+    assert text.endswith("another level\n")
+
+
+def test_a_set_without_a_file_has_an_empty_row() -> None:
+    text = results_md(TODAY, [count_set("dev", LABELS)], missing=["holdout"])
+    assert (
+        "| dev | 3 | 4 | 1 | 1 | 1 | 1 |\n| holdout | – | – | – | – | – | – |\n"
+    ) in text
+    assert "\nholdout: not collected yet, so it has no numbers.\n" in text
     assert text.endswith("another level\n")
 
 

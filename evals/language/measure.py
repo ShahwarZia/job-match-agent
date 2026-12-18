@@ -5,16 +5,18 @@
     uv run python -m evals.language.measure --results
 
 ``--set`` prints the counts per outcome (correct, unclear, missed, wrong; see
-``score`` in ``dataset.py``). For dev it also prints each outcome that is not
+``score`` in ``scoring.py``). For dev it also prints each outcome that is not
 correct, with its sentence. For holdout it prints the counts only, never a
 sentence.
 
 ``--results`` measures both sets and writes results.md, with the counts only,
-replacing the last one.
+replacing the last one. A set without its file (holdout before it is
+collected) gets an empty row.
 
 Claude runs this with ``--set dev`` only.
 
-Exit codes: 0 measured, 1 a file cannot be loaded, 2 arguments.
+Exit codes: 0 measured, 1 a file cannot be loaded or does not exist yet,
+2 arguments.
 """
 
 import argparse
@@ -24,15 +26,9 @@ from datetime import date
 from pathlib import Path
 
 from evals.files import DatasetError
-from evals.language.dataset import (
-    OUTCOMES,
-    Label,
-    Scored,
-    load_labels,
-    measure,
-    tally,
-)
+from evals.language.labels import Label, load_labels
 from evals.language.report import count_set, results_md
+from evals.language.scoring import OUTCOMES, Scored, measure, tally
 from job_match_agent.language.ad import Requirement
 
 LABELS = Path(__file__).resolve().parent  # dev.json and holdout.json
@@ -62,13 +58,18 @@ def main(argv: Sequence[str] | None = None) -> int:
 
 
 def _write_results() -> None:
-    counts = [count_set(name, load_labels(LABELS / f"{name}.json")) for name in SETS]
-    RESULTS.write_text(results_md(date.today(), counts), encoding="utf-8")
+    present = [name for name in SETS if (LABELS / f"{name}.json").exists()]
+    missing = [name for name in SETS if name not in present]
+    counts = [count_set(name, load_labels(LABELS / f"{name}.json")) for name in present]
+    RESULTS.write_text(results_md(date.today(), counts, missing), encoding="utf-8")
     print(f"results written to {RESULTS}")
 
 
 def _print_set(name: str) -> None:
-    labels = load_labels(LABELS / f"{name}.json")
+    path = LABELS / f"{name}.json"
+    if not path.exists():
+        raise DatasetError(f"{path}: no {name} yet")
+    labels = load_labels(path)
     measured = measure(labels)
     counts = tally(measured)
     label_count = sum(len(entry.labels) for entry in labels.sentences)

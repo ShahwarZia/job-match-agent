@@ -6,8 +6,8 @@ A job search on Germany's public job board (Bundesagentur für Arbeit, BA) retur
 
 ## Demo
 
-<!-- ![A match run in the terminal](docs/demo.gif) -->
 ![A match run in the terminal](docs/demo.gif)
+
 This is how one rated job looks in the terminal (the job is invented):
 
 ```
@@ -93,12 +93,14 @@ qwen3.5:4b agreed most often and never confused strong with weak, so it is the d
 
 | Set | Sentences | Labels | Correct | Unclear | Missed | Wrong |
 |---|---:|---:|---:|---:|---:|---:|
-| dev | 59 | 86 | 86 | 0 | 0 | 0 |
-| **holdout** | 15 | 18 | **14** | 2 | 1 | 2 |
+| dev | 74 | 104 | 102 | 2 | 1 | 0 |
+| **holdout** | 25 | 36 | **27** | 5 | 3 | 2 |
 
-The parser was built on dev, so that row only shows that it fits its own examples. The holdout row is the honest one: those sentences come from other employers and were never used to build the parser. "Unclear" means the parser found the language but no level.
+The parser was built on dev, so that row only shows that it fits its own examples. The holdout row is the honest one: its sentences come from newer ads that share no ad or sentence with dev, nor any employer the job board still listed for a dev ad, and none of them was used to build the parser. "Unclear" means the parser found the language but no level.
 
-**Conditions:** measured on 17 December 2026 on sentences from real ads, labeled by the author. The parser is plain code, so no model is involved.
+The first holdout (14 of 18 labels correct, 2 wrong) became part of dev before the parser learned to join broken line wraps and split off glued headings. Against it, the new holdout shows a similar correct share (75% against 78%) and fewer wrong labels (2 of 36 against 2 of 18). The two sets hold different sentences, and with this few labels that is not enough to call the fix an improvement.
+
+**Conditions:** measured on 18 December 2026 on sentences from real ads. The dev labels are the author's; the new holdout's were proposed by Claude in a separate chat and committed by the author. The parser is plain code, so no model is involved.
 
 ## Known limitations
 
@@ -110,8 +112,10 @@ The parser was built on dev, so that row only shows that it fits its own example
 
 **Language check**
 
-- The holdout set has only 15 sentences, and all of them name one of the 15 supported languages. "Sprachkenntnisse: C1" or any other language goes unseen.
-- Some wordings are not read, such as "deutschsprachig" or "command of". Ads with broken line wraps or glued headings can hide a level, or make a requirement look optional.
+- The holdout set has only 25 sentences with 36 labels, and all of them name one of the 15 supported languages. "Sprachkenntnisse: C1" or any other language goes unseen.
+- Some wordings are not read, such as "deutschsprachig" or "command of".
+- Broken line wraps are joined only where a lowercase word meets the break, so a wrap between two capitalized words can still split a requirement. Only headings from a fixed list are split off.
+- Requirements under an optional heading ("Von Vorteil, aber kein Muss:") are not marked optional: the heading is split off, not carried over to the lines below it.
 - Mapping words to levels ("sehr gut" to C1) is an assumption, not an official scale.
 
 **Profile extraction and request mode**
@@ -131,7 +135,7 @@ The parser was built on dev, so that row only shows that it fits its own example
 
 **Facts come from code.** Refs, titles, employers and links come from the job board, never from the model. The reply format lets the model name only skills that are in the profile. A "missing" skill is dropped if it isn't in the ad or is in the profile after all, and a rating with mostly such contradictions is marked `?`. That happened in 12 of 50 ratings with qwen3.5:4b ([results](evals/rating/results.md#replies-and-speed)). These checks catch invented facts, not poor judgment. The fit itself stays with the model, because the fit computed in code did not beat the baseline.
 
-**Language levels in code.** Whether an ad asks for German C1 is a question of reading, not judgment, so a parser answers it for every ad without a model call. When the wording is unclear it says so instead of guessing. The labeled sentences are split into dev and holdout by employer, because employers reuse the same sentences and a random split would put copies on both sides. The trade-off is a fixed list of wordings that will always miss some.
+**Language levels in code.** Whether an ad asks for German C1 is a question of reading, not judgment, so a parser answers it for every ad without a model call. When the wording is unclear it says so instead of guessing. The holdout leaves out dev's employers, because employers reuse the same sentences and a random split would put copies on both sides. The trade-off is a fixed list of wordings that will always miss some.
 
 **A reviewed profile instead of the raw CV.** The CV goes to the model once, to extract a profile without name, contact details or employers. You check the profile, and every later run sees only that. It is one more manual step, but it limits where personal data goes and catches extraction errors before they affect a rating.
 

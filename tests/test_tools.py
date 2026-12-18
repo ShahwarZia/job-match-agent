@@ -7,7 +7,7 @@ from typing import Any
 import httpx
 import pytest
 from fakes import FakeBoard, SearchCall, board_error, job, search_call, search_result
-from jobsuche_client import JobsucheClient
+from jobsuche_client import JobsucheClient, JobSummary
 from pydantic import ValidationError
 
 from job_match_agent.llm import ToolCall, ToolMessage
@@ -15,6 +15,7 @@ from job_match_agent.tools import (
     SearchTools,
     first_city,
     is_error_result,
+    job_city,
     search_next_steps,
 )
 
@@ -226,6 +227,47 @@ def test_first_city_skips_locations_without_a_city() -> None:
     no_address = kiel.model_copy(update={"address": None})
     hit = hit.model_copy(update={"locations": [no_address, no_city, kiel]})
     assert first_city(hit) == "Kiel"
+    assert job_city(hit, "kiel") == "Kiel"
+
+
+def _in_cities(*cities: str) -> JobSummary:
+    """A search hit posted for each of ``cities``, in this order."""
+    hit = job("A")
+    kiel = hit.locations[0]
+    assert kiel.address is not None
+    locations = [
+        kiel.model_copy(update={"address": kiel.address.model_copy(update={"city": c})})
+        for c in cities
+    ]
+    return hit.model_copy(update={"locations": locations})
+
+
+@pytest.mark.parametrize(
+    ("place", "expected"),
+    [
+        ("Kiel", "Kiel"),
+        ("  KIEL ", "Kiel"),  # normalized
+        ("Lübeck", "Hamburg"),  # no match: the first city
+        (None, "Hamburg"),
+        ("Kie", "Hamburg"),  # the whole name, not a part
+    ],
+)
+def test_job_city_is_the_searched_place(place: str | None, expected: str) -> None:
+    assert job_city(_in_cities("Hamburg", "Kiel"), place) == expected
+
+
+def test_job_city_without_any_city() -> None:
+    assert job_city(job("A").model_copy(update={"locations": []}), "Kiel") is None
+
+
+async def test_search_shows_the_city_that_was_searched() -> None:
+    two_cities = _in_cities("Hamburg", "Kiel")
+    found = search_result("A").model_copy(update={"jobs": [two_cities]})
+    tools = SearchTools(FakeBoard([found, search_result("B")]))
+    shown = json.loads(await _run(tools, search_call("Koch", "Kiel")))
+    assert shown["jobs"][0]["city"] == "Kiel"
+    await _run(tools, search_call("Bäcker", "Hamburg"))
+    assert tools.places == ("Kiel", "Hamburg")
 
 
 @pytest.mark.parametrize(

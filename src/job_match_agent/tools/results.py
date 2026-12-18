@@ -5,6 +5,8 @@ import json
 from jobsuche_client import JobBase, JobsucheError
 from pydantic import JsonValue
 
+from job_match_agent.text import normalize
+
 ERROR_PREFIX = "Error: "
 
 
@@ -30,6 +32,19 @@ def first_city(job: JobBase) -> str | None:
         if location.address is not None and location.address.city:
             return location.address.city
     return None
+
+
+def job_city(job: JobBase, place: str | None) -> str | None:
+    """The city among the job's locations that is the searched ``place``
+    (normalized), else the first city. An ad posted for several cities then
+    shows the one that was searched."""
+    if place is not None:
+        wanted = normalize(place)
+        for location in job.locations:
+            city = location.address.city if location.address is not None else None
+            if city and normalize(city) == wanted:
+                return city
+    return first_city(job)
 
 
 def _to_json(value: JsonValue) -> str:

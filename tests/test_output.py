@@ -102,7 +102,13 @@ def test_format_pipeline_event_lines() -> None:
     failed = search.model_copy(update={"error": True, "results": 0, "total": 0})
     assert output.format_event(failed).endswith("(25 km): error")
     fetch = FetchEvent(
-        elapsed_s=20.0, found=40, picked=30, read=30, failed=(), not_read=0
+        elapsed_s=20.0,
+        found=40,
+        picked=30,
+        read=30,
+        failed=(),
+        gone=(),
+        not_read=0,
     )
     assert output.format_event(fetch) == "[  20.0 s] fetched 30 of 30 ads (40 found)"
     short = fetch.model_copy(update={"read": 18, "failed": ("1-S", "2-S")})
@@ -110,6 +116,11 @@ def test_format_pipeline_event_lines() -> None:
     assert output.format_event(short) == (
         "[  20.0 s] fetched 18 of 30 ads (40 found), failed: 1-S, 2-S, "
         "10 not read (time budget)"
+    )
+    gone = short.model_copy(update={"gone": ("2-S",), "not_read": 0})
+    assert output.format_event(gone) == (
+        "[  20.0 s] fetched 18 of 30 ads (40 found), "
+        "failed: 1-S, 2-S (this job ad no longer exists)"
     )
     prescore = PrescoreEvent(elapsed_s=20.0, ads=30, with_hits=12, best=6, skills=15)
     assert output.format_event(prescore) == (
@@ -160,6 +171,7 @@ def _counts(**changes: Any) -> Counts:
         "found": 24,
         "read": 24,
         "failed": 0,
+        "gone": 0,
         "not_read": 0,
         "hidden_language": 0,
         "to_rate": 5,
@@ -285,6 +297,34 @@ def test_format_result() -> None:
 def test_format_json() -> None:
     result = _result(_counts(rated=1, to_rate=1), (_item(),))
     assert output.format_json(result) == result.model_dump_json(indent=2)
+
+
+# Each kind the JSON encoder leaves raw: DEL, a C1 control, the 8-bit CSI
+# and a bidi override; C0 such as ESC the encoder escapes itself.
+UNSAFE_TITLE = "Data\x7f Engineer\x85 \x9b31m\N{RIGHT-TO-LEFT OVERRIDE}x\x1b"
+
+
+def test_format_json_escapes_what_the_encoder_leaves_raw() -> None:
+    item = _item().model_copy(update={"title": UNSAFE_TITLE})
+    result = _result(_counts(rated=1, to_rate=1), (item,))
+    text = output.format_json(result)
+    assert all(char.isprintable() or char in "\n" for char in text)
+    assert r"Data\u007f Engineer\u0085 \u009b31m\u202ex\u001b" in text
+    assert MatchResult.model_validate_json(text) == result
+
+
+def test_format_profile_escapes_like_the_json() -> None:
+    profile = sample_profile().model_copy(update={"city": "Kiel\x9b\u2066"})
+    text = output.format_profile(profile)
+    assert r'"city": "Kiel\u009b\u2066"' in text
+    assert text.replace(r"\u009b\u2066", "") == sample_profile().model_dump_json(
+        indent=2
+    )
+
+
+def test_escape_json_leaves_other_text_alone() -> None:
+    text = '{"a": "Zürich – 東京 \\u0085\\n"}'
+    assert output.escape_json(text) == text
 
 
 def _check(

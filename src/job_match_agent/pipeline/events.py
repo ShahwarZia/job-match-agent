@@ -38,6 +38,7 @@ class FetchEvent(_Frozen):
     picked: int  # refs taken, at most max_ads
     read: int
     failed: tuple[str, ...]
+    gone: tuple[str, ...]  # the failed refs the BA no longer has
     not_read: int  # left when the time budget was spent
 
 
@@ -112,10 +113,11 @@ MatchEvent = Annotated[
 class Counts(_Frozen):
     mode: Mode
     ba_calls: int  # searches and ad fetches that reached the BA
-    ba_errors: int
+    ba_errors: int  # failed calls, except ads that no longer exist
     found: int
     read: int
     failed: int
+    gone: int  # of the failed ads: no longer at the BA
     not_read: int
     hidden_language: int  # ads hidden for a required language gap
     to_rate: int

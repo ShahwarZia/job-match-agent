@@ -5,7 +5,8 @@ from pathlib import Path
 
 import pytest
 
-from evals.language.dataset import load_labels, measure
+from evals.language.labels import load_labels
+from evals.language.scoring import measure
 from job_match_agent.language import (
     MAX_MEMBERS,
     MAX_SENTENCE_CHARS,
@@ -378,6 +379,12 @@ def test_dev_has_no_wrong() -> None:
         if item.outcome == "wrong"
     ]
     assert wrong == []
+
+
+def test_dev_holds_the_old_holdout_once() -> None:
+    entries = load_labels(DEV).sentences
+    assert len(entries) == 74
+    assert len({entry.id for entry in entries}) == len(entries)
 
 
 LONG = 100_000

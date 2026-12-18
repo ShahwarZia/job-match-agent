@@ -460,6 +460,7 @@ def test_match_json_output(
         "found": 25,
         "read": 25,
         "failed": 0,
+        "gone": 0,
         "not_read": 0,
         "hidden_language": 0,
         "to_rate": 1,
@@ -779,6 +780,29 @@ def test_failed_ads_are_counted(
     )
     assert f"fetched 0 of 25 ads (25 found), failed: {REF1}, " in err
     assert patched.model is not None and patched.model.received == []
+
+
+def test_ads_taken_down_are_failed_but_no_ba_error(
+    tmp_path: Path,
+    load_fixture: Loader,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    good = ba_router(load_fixture)
+
+    def taken_down(request: httpx.Request) -> httpx.Response:
+        if request.url.path.endswith("/pc/v6/jobs"):
+            return good(request)
+        return httpx.Response(404)
+
+    patch(monkeypatch, [], taken_down)
+
+    argv = ["match", "--profile", str(write_profile(tmp_path)), "--json"]
+    assert cli.main(argv) == 0
+    out, err = capsys.readouterr()
+    counts = json.loads(out)["counts"]
+    assert (counts["failed"], counts["gone"], counts["ba_errors"]) == (25, 25, 0)
+    assert f"failed: {REF1} (this job ad no longer exists), " in err
 
 
 # 4. match: runtime errors, exit 1
